@@ -331,8 +331,9 @@ still and shows the whole torus, or with `--zoom N --center X,Y` one closer view
 
 A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
 world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
-and runs those ticks for every view. It draws the chapter's twenty-four stills, each with the command its record in
-`lib/v8-stills.json` names.
+and runs those ticks for every view. It draws the chapter's twenty-five stills, each with the command its record in
+`lib/v8-stills.json` names. `v8-honeycomb-without` was drawn later than the rest, by a newer `flife` (its record gives
+the SHA-256) and at ffmpeg's -q:v 5, so that the static files stay under their limit.
 
 ```bash
 # From the repository root; WORK outside git. These worlds take 10 to 20 GB of memory, and up to 31 GB for a moment when

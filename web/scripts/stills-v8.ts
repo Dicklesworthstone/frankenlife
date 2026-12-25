@@ -36,6 +36,8 @@ type Spec = {
   model?: string;
   /** A family taken out of the world at a tick (`flife v8 knockout`), before it runs on to `ticks`. The caption says so. */
   knockout?: { tick: number; lineage: number };
+  /** ffmpeg's JPEG quality, where the site's static-media budget needs a smaller file than `JPEG` gives. */
+  jpeg?: string[];
   zoom?: number;
   center?: [number, number];
 };
@@ -119,6 +121,7 @@ const SPECS: Spec[] = [
     seed: 342,
     ticks: 16000,
     knockout: { tick: 12000, lineage: 529404 },
+    jpeg: ["-q:v", "5"],
     zoom: 3,
     center: [392, 188],
   },
@@ -405,7 +408,7 @@ const stills = SPECS.map((spec) => {
   const counts = JSON.parse(readFileSync(report, "utf8")) as { tick: number; population: number; refused: number; empty_share: number };
   if (counts.tick !== spec.ticks || counts.refused !== 0) throw new Error(`${spec.id}: tick ${counts.tick}, ${counts.refused} births refused`);
   const jpeg = join(at, `${spec.id}.jpg`);
-  run("ffmpeg", ["-y", "-loglevel", "error", "-i", png, ...JPEG, jpeg]);
+  run("ffmpeg", ["-y", "-loglevel", "error", "-i", png, ...(spec.jpeg ?? JPEG), jpeg]);
   const hash = sha256(jpeg);
   const bytes = statSync(jpeg).size;
   if (bytes > ASSET_LIMIT) throw new Error(`${spec.id} is over 25 MiB`);
@@ -427,6 +430,7 @@ const stills = SPECS.map((spec) => {
     zoom: spec.zoom ?? 1,
     hardware: "Apple M5 Ultra, Metal",
     ...(flifeSha === setSha ? {} : { flife_sha256: flifeSha }),
+    ...(spec.jpeg ? { jpeg: spec.jpeg } : {}),
     command: knockout
       ? `flife ${quoted(grown)} --checkpoint WORLD.flv8 && flife v8 knockout WORLD.flv8 ${cut.join(" ")} --checkpoint WITHOUT.flv8 && flife v8 run WITHOUT.flv8 ${quoted(rest)} --pictures OUT`
       : shares

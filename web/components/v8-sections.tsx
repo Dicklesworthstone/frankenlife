@@ -48,6 +48,7 @@ const PANELS: {
     views: [
       { id: "v8-honeycomb-walls", text: "Tick 16,000" },
       { id: "v8-honeycomb-holes", text: "Tick 12,000" },
+      { id: "v8-honeycomb-without", text: "Nine taken out" },
     ],
     body: "The same settings on a quarter of the area, at one picked seed. A green family fills a broad body. A dark blue family, all from one random newcomer, feeds on what the green gives back and is drawn to it, and the green moves away. Holes open and grow until only thin walls are left between them. With the nine blue organisms alive at tick 12,000 taken out, one large gap opened and no honeycomb formed. With nine random neighbours taken out instead, six times, a honeycomb formed every time.",
     film: "v8-honeycomb",

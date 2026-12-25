@@ -141,6 +141,33 @@
       "bytes": 1078949
     },
     {
+      "id": "v8-honeycomb-without",
+      "group": "control",
+      "label": "The same place without the nine blue organisms, 3×",
+      "caption": "An experiment, not a world left to itself: the nine dark blue organisms were taken out at tick 12,000. At tick 16,000 the green family has one large gap with a green core in it, and no honeycomb.",
+      "preset": "presets/honeycomb-lamps-v8.toml",
+      "preset_revision": "0fbfdbb33b80781a1f314fb373115880d42a6feb",
+      "model": "field-ecology-v8",
+      "seed": 342,
+      "grid": 512,
+      "tick": 16000,
+      "live": 78513,
+      "empty": 0.7936,
+      "zoom": 3,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "3126b49306bc846716bf1e3df6051f564f3813b42c999e5cd1af4b605bcae1cc",
+      "jpeg": [
+        "-q:v",
+        "5"
+      ],
+      "command": "flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 12000 --checkpoint WORLD.flv8 && flife v8 knockout WORLD.flv8 --lineage 529404 --checkpoint WITHOUT.flv8 && flife v8 run WITHOUT.flv8 --backend metal --ticks 4000 --width 1440 --height 1440 --zoom 3 --center 392,188 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-honeycomb-without-439f84af61ea.jpg",
+      "sha256": "439f84af61ea3c3822fc156cb51c4f0ecb361145cdf121935dfeaf63edb219de",
+      "bytes": 954126
+    },
+    {
       "id": "v8-lamps-wide",
       "group": "flagship",
       "label": "Slow world under drifting lamps, all of it",

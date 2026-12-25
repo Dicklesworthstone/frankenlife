@@ -101,7 +101,7 @@ export const filmNotes: Record<
     tab: "V8 · Walled chambers",
     chip: "v8 · picked seed 512²",
     title: "V8 small world, three times closer, as scavengers hollow a body into chambers",
-    line: `field-ecology-v8 on 512 × 512 cells, seen three times closer, ticks ${v8Comb.from.tick.toLocaleString("en-US")} to ${v8Comb.to.tick.toLocaleString("en-US")}: ${v8CombFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8CombLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the many-part bodies, on a quarter of the area. Holes open in a green body until about a dozen chambers with thin walls are left. The dark blue family inside them feeds on what the green gives back. Nothing draws a wall: with the nine blue organisms taken out at tick 12,000, the body stayed whole. Seed 342 was picked: two blind Claude judges ranked it first of 16 worlds for such walls, and by tick 36,000 the chambers are gone. A colour shows which kinds of energy an organism gives back, not its family.`,
+    line: `field-ecology-v8 on 512 × 512 cells, seen three times closer, ticks ${v8Comb.from.tick.toLocaleString("en-US")} to ${v8Comb.to.tick.toLocaleString("en-US")}: ${v8CombFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8CombLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the many-part bodies, on a quarter of the area. Holes open in a green body until about a dozen chambers with thin walls are left. The dark blue family inside them feeds on what the green gives back. Nothing draws a wall: with the nine blue organisms taken out at tick 12,000, one large gap opened and no honeycomb formed. Seed 342 was picked: two blind Claude judges ranked it first of 16 worlds for such walls, and by tick 36,000 the chambers are gone. A colour shows which kinds of energy an organism gives back, not its family.`,
   },
   "v8-lamps": {
     tab: "V8 · Drifting lamps",
@@ -2970,7 +2970,7 @@ export const v8Limits = [
   },
   {
     title: "The honeycomb is one world",
-    body: "Two blind Claude judges ranked it first of 16. The other seven seeds with its settings grew smaller patches of thin walls or none. Nine organisms of one family cause its walls: counted at tick 16,000, the world left alone had 11 chambers, the world without those nine had 1, and three worlds without nine random neighbours had 8, 4 and 9. Put into four new worlds, the two families built one walled body between them.",
+    body: "Two blind Claude judges ranked it first of 16. The other seven seeds with its settings grew smaller patches of thin walls or none. Nine organisms of one family cause its walls: counted at tick 16,000, the world left alone had 11 chambers, the world without those nine had 1, and six worlds without nine random neighbours had 4 to 9. Put into four new worlds, the two families built one walled body between them.",
   },
   {
     title: "Many edges are still soft",

@@ -20,8 +20,9 @@ use crate::owner::{Binding, Buffer, DeviceOwner, Kernel, Limits, Owned, metal};
 const KERNELS: &str = include_str!("v8_kernels.metal");
 const GENOME: usize = flife_core::model::V8_GENOME_LENGTH as usize;
 const HIDDEN: usize = flife_core::model::V8_RECURRENT_WIDTH as usize;
-/// Ticks in one command buffer.
-const BATCH: usize = 16;
+/// Ticks in one command buffer. The screen shares this device and waits for a
+/// whole command, and a tick of a million organisms takes about 20 ms.
+const BATCH: usize = 2;
 /// Slots tallied together; `BLOCK` in the kernels.
 const BLOCK: usize = 256;
 /// `u32` words of the kernels' `Clock`.

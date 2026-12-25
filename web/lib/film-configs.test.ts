@@ -102,7 +102,7 @@ describe("film configurations", () => {
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v5")).length).toBe(3);
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v6")).length).toBe(3);
     expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v7")).length).toBe(3);
-    expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v8")).length).toBe(5);
+    expect(films.filter((film) => film.world.model?.startsWith("field-ecology-v8")).length).toBe(6);
     for (const film of films) {
       if (film.id === "v8-honeycomb") {
         // A quarter of the other V8 films' area, with its own ceiling (presets/honeycomb-lamps-v8.toml).

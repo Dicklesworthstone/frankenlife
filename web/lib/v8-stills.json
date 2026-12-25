@@ -4,10 +4,56 @@
   "flife_sha256": "80e1e77e5df200763622283b13f8d9bd91e8db41840f3931b1d0f0feb669e6b2",
   "jpeg": [
     "-q:v",
-    "3"
+    "5"
   ],
   "report": "README.md, FieldEcologyV8",
   "stills": [
+    {
+      "id": "v8-anatomy-body",
+      "group": "flagship",
+      "label": "A body with chambers, 3×",
+      "caption": "Seed 216 at tick 32,000, three times closer: green and magenta families stand round a row of dark chambers. At the lower right a yellow crescent closes a second, olive body, which holds a small magenta ring.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "ee69e8acabb87b8cc23b8e3adf875b5c063815e8",
+      "model": "field-ecology-v8",
+      "seed": 216,
+      "grid": 1024,
+      "tick": 32000,
+      "live": 1186646,
+      "empty": 0.6635,
+      "zoom": 3,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "3126b49306bc846716bf1e3df6051f564f3813b42c999e5cd1af4b605bcae1cc",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --ticks 24000 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 8000 --width 1440 --height 1440 --zoom 3 --center 180,745 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-anatomy-body-868c99ae2877.jpg",
+      "sha256": "868c99ae28774665896bc93b49aa70accf5e455f6837312de1385e04c3dacf8c",
+      "bytes": 1743228
+    },
+    {
+      "id": "v8-anatomy-rim",
+      "group": "flagship",
+      "label": "A rimmed body, 6×",
+      "caption": "The same world and tick, six times closer, on another body: red veins cross it between dark chambers and cyan masses, and a looser orange layer surrounds them up to a clear outer edge.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "ee69e8acabb87b8cc23b8e3adf875b5c063815e8",
+      "model": "field-ecology-v8",
+      "seed": 216,
+      "grid": 1024,
+      "tick": 32000,
+      "live": 1186646,
+      "empty": 0.6635,
+      "zoom": 6,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "3126b49306bc846716bf1e3df6051f564f3813b42c999e5cd1af4b605bcae1cc",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --ticks 24000 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 8000 --width 1440 --height 1440 --zoom 6 --center 586,288 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-anatomy-rim-d195778b4f46.jpg",
+      "sha256": "d195778b4f468f4b170c38b409f43a4f950f0152fed7b5a8e0dc62f628687d57",
+      "bytes": 1179663
+    },
     {
       "id": "v8-organs-body",
       "group": "flagship",
@@ -26,9 +72,9 @@
       "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 3 --center 512,180 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-organs-body-c070b0563a50.jpg",
-      "sha256": "c070b0563a5050de3f7e497dfb24adf4a21881c0044487e5258c3ded57f2b135",
-      "bytes": 1897844
+      "src": "/media/v8-organs-body-e1fe5e663833.jpg",
+      "sha256": "e1fe5e663833fb589a22333cf698bb057f67c1e50fe68c1e8676f2f54e4a1f85",
+      "bytes": 1439919
     },
     {
       "id": "v8-organs-chamber",
@@ -48,9 +94,9 @@
       "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 4 --center 435,799 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-organs-chamber-b54d09af1384.jpg",
-      "sha256": "b54d09af138440d566f7ecc9734b424f581f53c7add93d0a15b4946220aebae1",
-      "bytes": 1611776
+      "src": "/media/v8-organs-chamber-7f3990f466b0.jpg",
+      "sha256": "7f3990f466b061366a3d9e38b8f1ec55f74b98a9bc921567b86f0253763ca1fc",
+      "bytes": 1195540
     },
     {
       "id": "v8-organs-cells",
@@ -70,9 +116,9 @@
       "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 20 --center 645,171 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-organs-cells-d2e66d4f0d00.jpg",
-      "sha256": "d2e66d4f0d00233631583ed12b5c81a9a2d12b8b4b04d0d1b7920c22109c6ae4",
-      "bytes": 819886
+      "src": "/media/v8-organs-cells-98d047fe8d00.jpg",
+      "sha256": "98d047fe8d00cd161f8bca0ddbc50f16d3b691681cc90cd09aaf5325100dd1f5",
+      "bytes": 583316
     },
     {
       "id": "v8-organs-seed",
@@ -92,9 +138,9 @@
       "command": "flife v8 run presets/organs-lamps-v8.toml --backend metal --seed 206 --ticks 24000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-organs-seed-7077abe88eff.jpg",
-      "sha256": "7077abe88eff4e48d7793cdeebca53cea259b36682ead6e1ef2dc939e5ccbe40",
-      "bytes": 2120911
+      "src": "/media/v8-organs-seed-b211aa340e46.jpg",
+      "sha256": "b211aa340e46b4f1cb78267b7903e1519a485b0f024066f7c752e3bd2afe5236",
+      "bytes": 1614420
     },
     {
       "id": "v8-honeycomb-walls",
@@ -114,9 +160,9 @@
       "command": "flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 16000 --width 1440 --height 1440 --zoom 3 --center 392,188 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-honeycomb-walls-23bbc3e50e33.jpg",
-      "sha256": "23bbc3e50e33d4f18ab6bba8b631c5266bd5de3677bb3355c7c9dfe3ac846330",
-      "bytes": 1106125
+      "src": "/media/v8-honeycomb-walls-f03083bd9ec0.jpg",
+      "sha256": "f03083bd9ec0c3f79658e1ca12085aa49e25506cb4f32d195728ac35fbfe24af",
+      "bytes": 812537
     },
     {
       "id": "v8-honeycomb-holes",
@@ -136,9 +182,9 @@
       "command": "flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 12000 --width 1440 --height 1440 --zoom 3 --center 392,188 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-honeycomb-holes-bb143fe1bb96.jpg",
-      "sha256": "bb143fe1bb967e1bf1a74ff7f4cab706dec2b48c78743bc99e1d7dbe26789c9e",
-      "bytes": 1078949
+      "src": "/media/v8-honeycomb-holes-9c18ddc2189b.jpg",
+      "sha256": "9c18ddc2189b6aca31dda0a09084fdfb391e9c0b178cf506061d396e5e06d232",
+      "bytes": 788115
     },
     {
       "id": "v8-honeycomb-without",
@@ -156,10 +202,6 @@
       "zoom": 3,
       "hardware": "Apple M5 Ultra, Metal",
       "flife_sha256": "3126b49306bc846716bf1e3df6051f564f3813b42c999e5cd1af4b605bcae1cc",
-      "jpeg": [
-        "-q:v",
-        "5"
-      ],
       "command": "flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 12000 --checkpoint WORLD.flv8 && flife v8 knockout WORLD.flv8 --lineage 529404 --checkpoint WITHOUT.flv8 && flife v8 run WITHOUT.flv8 --backend metal --ticks 4000 --width 1440 --height 1440 --zoom 3 --center 392,188 --pictures OUT",
       "width": 1440,
       "height": 1440,
@@ -173,6 +215,7 @@
       "label": "Slow world under drifting lamps, all of it",
       "caption": "Seed 203 at tick 32,000: dozens of separate bodies of many colours on black, among them a layered blue, pink and red one at the top right.",
       "preset": "presets/mosaic-lamps-v8.toml",
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f",
       "model": "field-ecology-v8",
       "seed": 203,
       "grid": 1024,
@@ -184,10 +227,9 @@
       "command": "flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-lamps-wide-4c03086aa24a.jpg",
-      "sha256": "4c03086aa24acc5d1159b4f2a7437084757c73f6394c88e9c893cae404195ba2",
-      "bytes": 2493549,
-      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
+      "src": "/media/v8-lamps-wide-17e438145a7e.jpg",
+      "sha256": "17e438145a7e28d20c9f62100595fd4e405221f6ac74859545bee531bb3e6e5f",
+      "bytes": 1901567
     },
     {
       "id": "v8-lamps-body",
@@ -195,6 +237,7 @@
       "label": "The layered body, 4×",
       "caption": "The same world and tick, four times closer: a pink outer layer, a blue layer curving inside it, and a red centre with a small dark core of its own.",
       "preset": "presets/mosaic-lamps-v8.toml",
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f",
       "model": "field-ecology-v8",
       "seed": 203,
       "grid": 1024,
@@ -206,10 +249,9 @@
       "command": "flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 4 --center 826,200 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-lamps-body-77bcc9427afe.jpg",
-      "sha256": "77bcc9427afeb22ca7fc7ac38503c8f663c3e0d75d7b45341bdd3fb7e3891ee2",
-      "bytes": 1558581,
-      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
+      "src": "/media/v8-lamps-body-5af6c6b62db0.jpg",
+      "sha256": "5af6c6b62db03c2031d310c7d30dd7e2474ab65a79c1c5c976858b0fe35247b3",
+      "bytes": 1117663
     },
     {
       "id": "v8-lamps-cells",
@@ -217,6 +259,7 @@
       "label": "Single organisms, 20×",
       "caption": "The same world and tick, twenty times closer, at that body's lower edge: blue, brown and pink organisms keep to separate layers, with a dark gap along part of the join. Each bead is one organism with its own network.",
       "preset": "presets/mosaic-lamps-v8.toml",
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f",
       "model": "field-ecology-v8",
       "seed": 203,
       "grid": 1024,
@@ -228,10 +271,9 @@
       "command": "flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 31600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 20 --center 826,272 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-lamps-cells-72b57357500e.jpg",
-      "sha256": "72b57357500e9f50ae5f622e140fcb298c8b1ba5925750b772230cbcd0b00fb2",
-      "bytes": 710324,
-      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
+      "src": "/media/v8-lamps-cells-40aa7c4cf7dc.jpg",
+      "sha256": "40aa7c4cf7dc4585dd6bb0560197c25a9066905eaa4b886e45c021653a16ba28",
+      "bytes": 492425
     },
     {
       "id": "v8-lamps-seed",
@@ -239,6 +281,7 @@
       "label": "Another seed, all of it",
       "caption": "Seed 202 at tick 24,000, with more black between its bodies: a folded red one at the right edge and a yellow-green one near the middle.",
       "preset": "presets/mosaic-lamps-v8.toml",
+      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f",
       "model": "field-ecology-v8",
       "seed": 202,
       "grid": 1024,
@@ -250,10 +293,9 @@
       "command": "flife v8 run presets/mosaic-lamps-v8.toml --backend metal --seed 202 --ticks 24000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-lamps-seed-6bf643221014.jpg",
-      "sha256": "6bf64322101452c9b6ffb1765b0e5388835b683ebedc4609efc9314f0fb68d27",
-      "bytes": 1973826,
-      "preset_revision": "e7040d41f9724551b63bca36c799d4e97f85707f"
+      "src": "/media/v8-lamps-seed-ac1da1dbd78b.jpg",
+      "sha256": "ac1da1dbd78bb5d0f933f40d5f9d2a21f91e9945d53e744b482ff3f9a360e92b",
+      "bytes": 1464545
     },
     {
       "id": "v8-mosaic-wide",
@@ -261,6 +303,7 @@
       "label": "Slow world, all of it",
       "caption": "Seed 107 at tick 48,000: a coiled green body with a red band inside the coil, set in pocketed tissue, beside a bright sheet full of holes and a dense blue body.",
       "preset": "presets/mosaic-uniform-v8.toml",
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb",
       "model": "field-ecology-v8",
       "seed": 107,
       "grid": 1024,
@@ -272,10 +315,9 @@
       "command": "flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 47600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-mosaic-wide-23de64b0f433.jpg",
-      "sha256": "23de64b0f4333f00d5736db7c62511604aa51c81ece2141ca38cc829260c1675",
-      "bytes": 2488563,
-      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
+      "src": "/media/v8-mosaic-wide-3d58c3454915.jpg",
+      "sha256": "3d58c345491570ae0b304e86552f6bd50fe617ba1fe986c66b2cc2fbe73d0803",
+      "bytes": 1894844
     },
     {
       "id": "v8-mosaic-holes",
@@ -283,6 +325,7 @@
       "label": "The sheet with holes, 3×",
       "caption": "The same world and tick, three times closer: thin bridges between dark holes, and a rim where the sheet meets its neighbours.",
       "preset": "presets/mosaic-uniform-v8.toml",
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb",
       "model": "field-ecology-v8",
       "seed": 107,
       "grid": 1024,
@@ -294,10 +337,9 @@
       "command": "flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 47600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 3 --center 796,588 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-mosaic-holes-a06ce3e74cb3.jpg",
-      "sha256": "a06ce3e74cb385559c6ae389b023b9bef7d710d1e676e53593a96b44293a38e2",
-      "bytes": 2428733,
-      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
+      "src": "/media/v8-mosaic-holes-8b22aff3b4e0.jpg",
+      "sha256": "8b22aff3b4e06eb75af72d3580ae596bf79f229189675044949ddba743cb16a7",
+      "bytes": 1893442
     },
     {
       "id": "v8-mosaic-cells",
@@ -305,6 +347,7 @@
       "label": "Single organisms, 20×",
       "caption": "The same world and tick, twenty times closer, on that sheet: each bead is one organism with its own network, and the bridge on the left is one or two of them wide.",
       "preset": "presets/mosaic-uniform-v8.toml",
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb",
       "model": "field-ecology-v8",
       "seed": 107,
       "grid": 1024,
@@ -316,10 +359,9 @@
       "command": "flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 47600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 20 --center 752,566 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-mosaic-cells-c817bfa89b49.jpg",
-      "sha256": "c817bfa89b49f25519155ccedd91a2fe5423da759efcaf848283fc882c7bede5",
-      "bytes": 819816,
-      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
+      "src": "/media/v8-mosaic-cells-18960a6de97f.jpg",
+      "sha256": "18960a6de97f075b385d9dcb8548951fc6d663ca490097e1adad420a1cd27afa",
+      "bytes": 595354
     },
     {
       "id": "v8-mosaic-net",
@@ -327,6 +369,7 @@
       "label": "Another seed, all of it",
       "caption": "Seed 112 at tick 56,000, first run after the settings were fixed: a large purple body with an orange core, wrapped in fine nets.",
       "preset": "presets/mosaic-uniform-v8.toml",
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb",
       "model": "field-ecology-v8",
       "seed": 112,
       "grid": 1024,
@@ -338,10 +381,9 @@
       "command": "flife v8 run presets/mosaic-uniform-v8.toml --backend metal --seed 112 --ticks 55600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-mosaic-net-7f10596d2be3.jpg",
-      "sha256": "7f10596d2be3b265c1e55bc9e6552ffb94931559d01b5f01dccbbe8f4a1f06be",
-      "bytes": 2922820,
-      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
+      "src": "/media/v8-mosaic-net-bac08e6363c1.jpg",
+      "sha256": "bac08e6363c12eae8d51279701ba9cadddc031cd25a268a4fe1c0a84f0390b91",
+      "bytes": 2320794
     },
     {
       "id": "v8-mosaic-net-close",
@@ -349,6 +391,7 @@
       "label": "Its net, 4×",
       "caption": "Seed 112 at tick 56,000, four times closer: a net of fine strands around open holes, beside an orange body.",
       "preset": "presets/mosaic-uniform-v8.toml",
+      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb",
       "model": "field-ecology-v8",
       "seed": 112,
       "grid": 1024,
@@ -360,10 +403,9 @@
       "command": "flife v8 run presets/mosaic-uniform-v8.toml --backend metal --seed 112 --ticks 55600 --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 --backend metal --ticks 400 --width 1440 --height 1440 --zoom 4 --center 150,370 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-mosaic-net-close-d76cb5278361.jpg",
-      "sha256": "d76cb5278361606b145e5c87e37c70714d328464a232aa32422a23b6bebea708",
-      "bytes": 2279049,
-      "preset_revision": "6e177af8a145d2e22f6cce58103090b05bc651eb"
+      "src": "/media/v8-mosaic-net-close-e84eb02ae438.jpg",
+      "sha256": "e84eb02ae438ee9d67a699ee22f2765467a23c8799516d58a4588e23350b858d",
+      "bytes": 1718996
     },
     {
       "id": "v8-tissue-wide",
@@ -385,7 +427,11 @@
       "src": "/media/v8-tissue-wide-b497820a32ee.jpg",
       "sha256": "b497820a32ee092d038f08ddebc0c748cae8f29e16ad2c2ecee8aea98c08f876",
       "bytes": 2521780,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-tissue-organ",
@@ -407,7 +453,11 @@
       "src": "/media/v8-tissue-organ-e44e1fde2d91.jpg",
       "sha256": "e44e1fde2d91c773cbc2c9e96f8cc494ca850bf60b5faec1baf6a9a6fb71c977",
       "bytes": 2272571,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-tissue-veins",
@@ -429,7 +479,11 @@
       "src": "/media/v8-tissue-veins-8411afda4038.jpg",
       "sha256": "8411afda40389dc02d1c70a8b5702aa054242ed28295f00b472b43126a341bf7",
       "bytes": 1591228,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-tissue-scroll",
@@ -451,7 +505,11 @@
       "src": "/media/v8-tissue-scroll-07308d15d80b.jpg",
       "sha256": "07308d15d80b47e689fa8287ae6e81037a1a9bea35bc4035d424b4bb334091fe",
       "bytes": 2261217,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-tissue-cells",
@@ -473,7 +531,11 @@
       "src": "/media/v8-tissue-cells-e64c660898de.jpg",
       "sha256": "e64c660898ded9d08e5423f36d910085144ae1877b0a6c1eb00dc407a6c36a63",
       "bytes": 776829,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-ctrl-no-heredity",
@@ -495,7 +557,11 @@
       "src": "/media/v8-ctrl-no-heredity-bedd02089ac2.jpg",
       "sha256": "bedd02089ac2031776d6f3d606a570a4eb9083873797013b4eb9e6f2ddc14996",
       "bytes": 1736878,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-ctrl-no-push",
@@ -517,7 +583,11 @@
       "src": "/media/v8-ctrl-no-push-f6884fe74d3d.jpg",
       "sha256": "f6884fe74d3d175f8872b5e77df01d50e3303de4d3a297fa87e6118cd108f7f6",
       "bytes": 1811247,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e"
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-foam",
@@ -539,7 +609,11 @@
       "src": "/media/v8-foam-fe1091179ba6.jpg",
       "sha256": "fe1091179ba601dc73aa8464accde4cee95940390b33e39f8eac2bf65ba87baf",
       "bytes": 2786801,
-      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3"
+      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     },
     {
       "id": "v8-bodies",
@@ -561,7 +635,11 @@
       "src": "/media/v8-bodies-8ba742947c28.jpg",
       "sha256": "8ba742947c28f33f740dbe9096a7b36392dc2766179729a23fbd1570d4889a64",
       "bytes": 1030321,
-      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3"
+      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3",
+      "jpeg": [
+        "-q:v",
+        "3"
+      ]
     }
   ]
 }

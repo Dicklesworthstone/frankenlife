@@ -686,9 +686,10 @@ These are two pairs in two picked worlds, and one of them tested. Across six oth
 the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on
 leavings, gave no more walls on eight seeds.
 
-A film of `organs-lamps-v8` (seed 207, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
-by films of `honeycomb-lamps-v8` (its chambers forming, three times closer), `mosaic-lamps-v8` (seed 203),
-`mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8 chapter there shows close-ups and controls.
+A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
+by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),
+`mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8 chapter there
+shows close-ups and controls.
 `web/scripts/media-v8.ts` makes the films from the presets.
 
 Longer and larger runs of the patchy world, no birth refused:

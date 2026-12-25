@@ -31,15 +31,25 @@ const PANELS: {
   film?: string;
 }[] = [
   {
-    title: "Bodies with many parts",
+    title: "Cores, shells and chambers",
     label: "Which picture of the newest world",
+    views: [
+      { id: "v8-anatomy-body", text: "Chambers 3×" },
+      { id: "v8-anatomy-rim", text: "Rim 6×" },
+    ],
+    body: "The newest world. A search at full size moved 21 constants of the many-part world below at once: lamps less than half as wide and nearly five times as bright, faster eating and ageing, children five times nearer their parents, and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents. On five new seeds, two blind Claude judges preferred its picture to the older world's in 24.5 of 25 pairs; no person has judged it. The close-ups are spots picked by eye.",
+    film: "v8-anatomy",
+  },
+  {
+    title: "Bodies with many parts",
+    label: "Which picture of the many-part world",
     views: [
       { id: "v8-organs-body", text: "Body 3×" },
       { id: "v8-organs-chamber", text: "Chamber 4×" },
       { id: "v8-organs-cells", text: "Cells 20×" },
       { id: "v8-organs-seed", text: "Another seed" },
     ],
-    body: "The newest world. Its rules are those of the drifting-lamps world below, with twelve constants that an automatic search moved together: fewer and slower lamps, children nearer their parents, fewer newcomers, and more energy needed to divide. More of its bodies hold parts of different colours side by side. On four new seeds, two blind Claude judges ranked each of its pictures above every one of the older world's; no person has judged it. The close-ups are spots picked by eye.",
+    body: "The world that search started from. Its rules are those of the drifting-lamps world below, with twelve constants that an earlier search moved together: fewer and slower lamps, children nearer their parents, fewer newcomers, and more energy needed to divide. More of its bodies hold parts of different colours side by side. On four new seeds, two blind Claude judges ranked each of its pictures above every one of the older world's; no person has judged it. The close-ups are spots picked by eye.",
     film: "v8-organs",
   },
   {
@@ -102,14 +112,14 @@ const PANELS: {
   },
 ];
 
-/** Six panels, each one still at a time: the four slow worlds across the page, then the broad-lamp and the smaller worlds. */
+/** Seven panels, each one still at a time: the five slow worlds across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
-        const lead = at < 4;
+        const lead = at < 5;
         return (
           <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
             <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>

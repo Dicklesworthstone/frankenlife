@@ -3,8 +3,8 @@
 //   bun scripts/stills-v8.ts --flife ../target/release/flife --work WORK [--only ID,ID] [--publish true]
 //
 // The worlds run one at a time (the large ones hold 10 to 20 GB each, and more for a moment when reopened). Stills of
-// one world at one tick share a run: it saves a checkpoint SETTLE ticks early, and each view runs those last ticks
-// again. A still already in `--work` is not drawn again. `--only` draws the stills named and keeps the published record
+// one world at one tick share a run: it saves a checkpoint SETTLE ticks early (or at `saved`), and each view runs those
+// last ticks again. A still already in `--work` is not drawn again. `--only` draws the stills named and keeps the published record
 // of the others; a still drawn by another `flife` than the rest names its own. `--publish true` copies the JPEGs into
 // public/media/, named by their SHA-256, and writes lib/v8-stills.json.
 
@@ -22,7 +22,9 @@ const SIZE = 1440;
 // flife draws a slow average of each organism's colour (2% a tick), which a checkpoint does not keep. After 400 ticks,
 // 0.03% of the colour a reopened world starts with is left.
 const SETTLE = 400;
-const JPEG = ["-q:v", "3"];
+// Finer settings look the same at 2x here, and all the site's static media share 150 MiB. A still encoded with another
+// setting says so in the record.
+const JPEG = ["-q:v", "5"];
 
 type Spec = {
   id: string;
@@ -36,8 +38,8 @@ type Spec = {
   model?: string;
   /** A family taken out of the world at a tick (`flife v8 knockout`), before it runs on to `ticks`. The caption says so. */
   knockout?: { tick: number; lineage: number };
-  /** ffmpeg's JPEG quality, where the site's static-media budget needs a smaller file than `JPEG` gives. */
-  jpeg?: string[];
+  /** The tick its shared world is saved at, when that is earlier than SETTLE ticks before `ticks`. */
+  saved?: number;
   zoom?: number;
   center?: [number, number];
 };
@@ -47,7 +49,32 @@ const MOSAIC = "presets/mosaic-uniform-v8.toml";
 const LAMPS = "presets/mosaic-lamps-v8.toml";
 const ORGANS = "presets/organs-lamps-v8.toml";
 const COMB = "presets/honeycomb-lamps-v8.toml";
+const ANATOMY = "presets/anatomy-lamps-v8.toml";
 const SPECS: Spec[] = [
+  {
+    id: "v8-anatomy-body",
+    group: "flagship",
+    label: "A body with chambers, 3×",
+    caption: "Seed 216 at tick 32,000, three times closer: green and magenta families stand round a row of dark chambers. At the lower right a yellow crescent closes a second, olive body, which holds a small magenta ring.",
+    preset: ANATOMY,
+    seed: 216,
+    ticks: 32000,
+    saved: 24000,
+    zoom: 3,
+    center: [180, 745],
+  },
+  {
+    id: "v8-anatomy-rim",
+    group: "flagship",
+    label: "A rimmed body, 6×",
+    caption: "The same world and tick, six times closer, on another body: red veins cross it between dark chambers and cyan masses, and a looser orange layer surrounds them up to a clear outer edge.",
+    preset: ANATOMY,
+    seed: 216,
+    ticks: 32000,
+    saved: 24000,
+    zoom: 6,
+    center: [586, 288],
+  },
   {
     id: "v8-organs-body",
     group: "flagship",
@@ -121,7 +148,6 @@ const SPECS: Spec[] = [
     seed: 342,
     ticks: 16000,
     knockout: { tick: 12000, lineage: 529404 },
-    jpeg: ["-q:v", "5"],
     zoom: 3,
     center: [392, 188],
   },
@@ -344,7 +370,8 @@ const kept = only
   ? (JSON.parse(readFileSync(PUBLISHED, "utf8")) as {
       revision: string;
       flife_sha256: string;
-      stills: { id: string; preset_revision?: string }[];
+      jpeg: string[];
+      stills: { id: string; preset_revision?: string; jpeg?: string[] }[];
     })
   : undefined;
 // The record's `revision` is one commit for the whole set, and most presets are newer than it. So each still also
@@ -352,25 +379,29 @@ const kept = only
 const presetRevision = (spec: Spec) => run("git", ["log", "-1", "--format=%H", "--", spec.preset]).trim();
 const flifeSha = sha256(flife);
 const setSha = kept?.flife_sha256 ?? flifeSha;
+const encodedAs = (setting: string[]) => (setting.join(" ") === JPEG.join(" ") ? {} : { jpeg: setting });
 
 const stills = SPECS.map((spec) => {
   if (!wanted(spec)) {
     const still = kept?.stills.find(({ id }) => id === spec.id);
     if (!still) throw new Error(`${spec.id} was never published: name it in --only`);
     const preset_revision = still.preset_revision ?? presetRevision(spec);
-    return { ...still, label: spec.label, caption: spec.caption, preset_revision };
+    const { jpeg = kept?.jpeg ?? JPEG, ...rest } = still;
+    return { ...rest, label: spec.label, caption: spec.caption, preset_revision, ...encodedAs(jpeg) };
   }
   const preset = Bun.TOML.parse(readFileSync(join(REPO, spec.preset), "utf8")) as { seed: number; model: string; world: { grid_width: number } };
   const founding = ["v8", "run", spec.preset, "--backend", "metal"];
   if (spec.seed !== preset.seed) founding.push("--seed", String(spec.seed));
   if (spec.model) founding.push("--set", `model="${spec.model}"`);
-  const shares = SPECS.some((other) => other !== spec && wanted(other) && world(other) === world(spec));
+  const from = spec.saved ?? spec.ticks - SETTLE;
+  if (from > spec.ticks - SETTLE) throw new Error(`${spec.id}: a reopened world runs ${SETTLE} ticks or more before its picture`);
+  const shares = spec.saved !== undefined || SPECS.some((other) => other !== spec && wanted(other) && world(other) === world(spec));
   const view = ["--width", String(SIZE), "--height", String(SIZE)];
   if (spec.zoom) view.push("--zoom", String(spec.zoom));
   if (spec.center) view.push("--center", spec.center.join(","));
   const args = [...founding, "--ticks", String(spec.ticks), ...view];
-  const early = [...founding, "--ticks", String(spec.ticks - SETTLE)];
-  const settle = ["--backend", "metal", "--ticks", String(SETTLE), ...view];
+  const early = [...founding, "--ticks", String(from)];
+  const settle = ["--backend", "metal", "--ticks", String(spec.ticks - from), ...view];
   const { knockout } = spec;
   if (knockout && (shares || spec.ticks - knockout.tick < SETTLE)) throw new Error(`${spec.id}: a knockout runs alone, for ${SETTLE} ticks or more`);
   const grown = knockout ? [...founding, "--ticks", String(knockout.tick)] : [];
@@ -408,7 +439,7 @@ const stills = SPECS.map((spec) => {
   const counts = JSON.parse(readFileSync(report, "utf8")) as { tick: number; population: number; refused: number; empty_share: number };
   if (counts.tick !== spec.ticks || counts.refused !== 0) throw new Error(`${spec.id}: tick ${counts.tick}, ${counts.refused} births refused`);
   const jpeg = join(at, `${spec.id}.jpg`);
-  run("ffmpeg", ["-y", "-loglevel", "error", "-i", png, ...(spec.jpeg ?? JPEG), jpeg]);
+  run("ffmpeg", ["-y", "-loglevel", "error", "-i", png, ...JPEG, jpeg]);
   const hash = sha256(jpeg);
   const bytes = statSync(jpeg).size;
   if (bytes > ASSET_LIMIT) throw new Error(`${spec.id} is over 25 MiB`);
@@ -430,7 +461,6 @@ const stills = SPECS.map((spec) => {
     zoom: spec.zoom ?? 1,
     hardware: "Apple M5 Ultra, Metal",
     ...(flifeSha === setSha ? {} : { flife_sha256: flifeSha }),
-    ...(spec.jpeg ? { jpeg: spec.jpeg } : {}),
     command: knockout
       ? `flife ${quoted(grown)} --checkpoint WORLD.flv8 && flife v8 knockout WORLD.flv8 ${cut.join(" ")} --checkpoint WITHOUT.flv8 && flife v8 run WITHOUT.flv8 ${quoted(rest)} --pictures OUT`
       : shares

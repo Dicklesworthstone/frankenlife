@@ -1,7 +1,7 @@
 # FrankenLife website
 
 The project's page: Next.js 16 as a static export, served by Cloudflare as Workers static assets behind a
-small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty-two films rendered by
+small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty-three films rendered by
 `flife` from committed worlds, from the v1 confluent world to field-ecology-v8's slow worlds, with a readout of each
 frame's tick and live organisms taken from flife's own records. The Rust workspace does not
 build or read this directory (`.rchignore` keeps it out of remote builds too).
@@ -180,7 +180,7 @@ film has a committed manifest, `lib/films/<id>.json`, written by `bun run media 
 each file by its SHA-256 and records how it was made: the world (preset, configuration hash, seed, torus,
 the starting tick and digest), every frame's tick and live count, the render command, flife's revision and
 binary hash, and the ffmpeg arguments. `lib/films/index.ts` lists the films the page shows, in the hero's
-order; the first, now Version 8's `v8-organs`, opens the page and the share card is cut from it. The explainers
+order; the first, now Version 8's `v8-anatomy`, opens the page and the share card is cut from it. The explainers
 (the zoom ladder, the controls) are cut from the v1 confluent film; `confluent-veins` (vascular-field) and
 `confluent-polarity` (pcp-polarity) are its world with one v2 mechanism on; versions 3 to 7 have two or three
 films each, made by their own `scripts/media-v3.ts` to `media-v7.ts`. A world without a preset names its committed configuration in `lib/content.ts`
@@ -331,16 +331,21 @@ still and shows the whole torus, or with `--zoom N --center X,Y` one closer view
 
 A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
 world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
-and runs those ticks for every view. It draws the chapter's twenty-five stills, each with the command its record in
-`lib/v8-stills.json` names. `v8-honeycomb-without` was drawn later than the rest, by a newer `flife` (its record gives
-the SHA-256) and at ffmpeg's -q:v 5, so that the static files stay under their limit.
+(or at the tick its `saved` names) and runs the rest for every view. It draws the chapter's twenty-seven stills, each
+with the command its record in `lib/v8-stills.json` names. `v8-honeycomb-without` and the two `v8-anatomy` stills were
+drawn later than the rest, by a newer `flife` (their records give its SHA-256). Stills are encoded at ffmpeg's -q:v 5,
+which looks the same at twice their size and keeps the static files under their limit; the records name the nine still
+at -q:v 3. A still encoded again leaves its old file in `public/media`: move that to `media-retired/` too.
 
 ```bash
 # From the repository root; WORK outside git. These worlds take 10 to 20 GB of memory, and up to 31 GB for a moment when
 # a checkpoint is opened, so run one at a time.
+bun web/scripts/media-v8.ts --film v8-anatomy --config presets/anatomy-lamps-v8.toml \
+  --flife target/release/flife --work WORK-ANATOMY --from 24000 --to 36000 --every 5 --social 32000 --crf 34 \
+  --small-crf 28 --poster-q 11 --poster-crf 48    # 166 MB and 74 MB; 17 minutes after 8 to grow the world
 bun web/scripts/media-v8.ts --film v8-organs --config presets/organs-lamps-v8.toml \
   --flife target/release/flife --work WORK-ORGANS --from 24000 --to 36000 --every 5 --social 26400 --crf 34 \
-  --small-crf 28 --poster-q 11 --poster-crf 48    # 196 MB and 90 MB, half as much again as v8-lamps
+  --small-crf 28 --poster-q 11 --poster-crf 48    # 196 MB and 90 MB
 bun web/scripts/media-v8.ts --film v8-honeycomb --config presets/honeycomb-lamps-v8.toml \
   --flife target/release/flife --work WORK-HONEYCOMB --from 10800 --to 16800 --every 2 --zoom 3 --center 392,188 \
   --social 16000 --poster-q 6    # the small world: 3 GB of memory, 145 MB and 79 MB

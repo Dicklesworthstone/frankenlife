@@ -610,7 +610,7 @@ and his bodies stack many narrow layers where ours have two or three broad ones.
 Thin walls do form, but rarely and not for good. In the three small worlds watched closely, a broad body of one family came
 first. Holes opened inside it and grew until the crowd left between them was a wall a few organisms wide. The clearest is
 `honeycomb-lamps-v8`: the settings of `organs-lamps-v8` on a quarter of the area, at a seed that two blind Claude judges both
-ranked first of 16 worlds. By tick 16,000 it holds about fifteen walled chambers. They break, merge and form again until about
+ranked first of 16 worlds. By tick 16,000 it holds about a dozen walled chambers. They break, merge and form again until about
 tick 28,000, and by tick 36,000 they are gone.
 
 In that world and one of the others, the genes and the field show a food chain behind the walls. The wall family gives back

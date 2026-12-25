@@ -5,7 +5,8 @@
 # A broad green family fills one body by tick 11,000. Small holes open in it, a dark blue
 # family fills them, and by tick 16,000 the green is a cluster of about fifteen chambers
 # with thin walls and blue cells inside. The cluster breaks, merges and forms again until
-# at least tick 28,000. The best view is three times closer, centred on 392,188.
+# about tick 28,000. By tick 36,000 broad bodies have replaced it, and it never spread to
+# the rest of the world. The best view is three times closer, centred on 392,188.
 #
 # Nothing draws a wall. At tick 16,000 the genes and the field show a food chain: the blue
 # family gets 62% of its food from two kinds of energy that the green family gives back and
@@ -17,7 +18,7 @@
 # ranked the 16 pictures at tick 16,000 by thin walls round chambers, and both put this
 # world first. No person has judged it. The other seven seeds with these settings show
 # smaller patches of such walls or none; seed 347, the next best, was third with both
-# judges. No birth was refused up to tick 28,000.
+# judges. No birth was refused up to tick 60,000.
 #
 # The V8 engine reads: seed, model, [world] grid size, [population] counts and
 # initial_energy, [execution] and [v8]. The other tables are what

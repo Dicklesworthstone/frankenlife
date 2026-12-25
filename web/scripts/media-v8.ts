@@ -4,7 +4,8 @@
 //     --flife ../target/release/flife --work WORK --from 400 --to 3600
 //
 // `flife v8 run` grows the world to tick `--from` and saves a checkpoint. From there one run draws the whole torus,
-// still, every `--every` ticks; its frames go through a named pipe into one ffmpeg that writes the 2160² film and the
+// still, every `--every` ticks (`--zoom 3 --center 392,188` holds one closer view of it instead, named in grid cells);
+// its frames go through a named pipe into one ffmpeg that writes the 2160² film and the
 // 1080² phone encode, so no master file is kept. Another run of the same ticks draws lossless pictures every
 // `--pictures` ticks: the poster (the film's first frame), the social card and the last frame. V8 has no world digest
 // on the command line, so the manifest names the first and last frames by their pictures' SHA-256.
@@ -74,6 +75,12 @@ const smallCrf = number("small-crf", 26);
 // The poster's JPEG (ffmpeg's -q:v, lower is finer) is for browsers without AVIF; the site's stills share 145 MiB.
 const posterQuality = number("poster-q", 2);
 const posterCrf = number("poster-crf", POSTER_AVIF_CRF);
+// One view for the whole film: the whole torus, or `--zoom` times closer round the grid cell `--center`.
+const zoom = number("zoom", 1);
+const center = options.get("center")?.split(",").map(Number);
+if (!(zoom >= 1)) throw new Error("--zoom is 1 (the whole torus) or more");
+if (zoom > 1 !== (center !== undefined)) throw new Error("a zoom above 1 needs --center X,Y, and --center needs such a zoom");
+if (center && (center.length !== 2 || !center.every(Number.isFinite))) throw new Error("--center is X,Y in grid cells");
 const publish = options.get("publish") === "true";
 const revision = options.get("revision") ?? run("git", ["rev-parse", "HEAD"]).trim();
 for (const tick of [from, socialTick, to]) {
@@ -87,7 +94,8 @@ if (!space || !population) throw new Error(`${config} has no [world] or [populat
 const validated = JSON.parse(run(flife, ["validate", config]).trim()) as { config_hash: string; name: string; model: string; seed: number };
 
 type Count = { tick: number; population: number; refused: number };
-const frame = ["--width", String(size), "--height", String(size)];
+const view = center ? ["--zoom", String(zoom), "--center", center.join(",")] : [];
+const frame = ["--width", String(size), "--height", String(size), ...view];
 const named = (directory: string, tick: number) => join(work, directory, `t${String(tick).padStart(7, "0")}.png`);
 const picture = (tick: number) => named("pictures", tick);
 
@@ -209,7 +217,17 @@ const manifest = {
     command:
       `flife ${grow.join(" ")} --checkpoint FROM.flv8 && ` +
       `flife ${draw.map((arg) => (arg === checkpoint ? "FROM.flv8" : arg)).join(" ")} --frame-every ${every} --fps ${fps} --video OUT.mp4`,
-    camera: null,
+    // One key is a view held for the whole film (media.ts --camera fixed records it the same way).
+    ...(center
+      ? {
+          camera: {
+            rule: "one view chosen by hand, held for the whole film",
+            options: { opening: 0, transition: 0, dwell: 0, closing: 0, zooms: [zoom] },
+            keys: [{ tick: from, center, zoom }],
+          },
+          zoom: shown.map(() => zoom),
+        }
+      : { camera: null }),
     mapping: "channel-voronoi-v8",
     meaning: "the energy each gives back: hue from the kinds of energy an organism returns to the field, and from its push genes",
     look: "flat",

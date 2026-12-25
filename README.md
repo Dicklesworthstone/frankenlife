@@ -471,6 +471,8 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
 flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
   --frame-every 4000 --pictures out/organs         # the best world so far; 10 GB of memory, about 5 minutes
+flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 16000 --width 1080 --height 1080 \
+  --zoom 3 --center 392,188 --pictures out/honeycomb    # a small world that builds walled chambers; about a minute
 flife v8 run presets/mosaic-lamps-v8.toml --backend metal --ticks 40000 --width 1800 --height 1800 \
   --frame-every 4000 --pictures out/lamps          # the settings that one was searched from; about 10 minutes
 flife v8 run presets/mosaic-uniform-v8.toml --backend metal --ticks 48000 --width 1800 --height 1800 \
@@ -605,11 +607,17 @@ This is the nearest V8 has come to frames of Fraser Price's published films, and
 thin dense walls with clean black between them, while ours sit evenly spaced inside a body, so most edges here are soft;
 and his bodies stack many narrow layers where ours have two or three broad ones.
 
-Thin walls do form, but rarely and not for long. In the two small worlds watched closely, a broad body of one family came
-first. Holes opened inside it and grew until the crowd left between them was a wall a few organisms wide. In one of those
-worlds the genes and the field show a food chain behind it. The wall family gives back almost only one kind of energy, which
-no lamp feeds. The family filling the chamber gets half its food from that kind and is drawn to the wall family, whose own
-genes push it away. That is one pair. Across six other worlds, thin families were not in general the ones being followed.
+Thin walls do form, but rarely and not for good. In the three small worlds watched closely, a broad body of one family came
+first. Holes opened inside it and grew until the crowd left between them was a wall a few organisms wide. The clearest is
+`honeycomb-lamps-v8`: the settings of `organs-lamps-v8` on a quarter of the area, at a seed that two blind Claude judges both
+ranked first of 16 worlds. By tick 16,000 it holds about fifteen walled chambers. They break, merge and form again until about
+tick 28,000, and by tick 36,000 they are gone.
+
+In that world and one of the others, the genes and the field show a food chain behind the walls. The wall family gives back
+energy that no lamp feeds. The family inside the chambers gets 62% of its food from it (52% in the other world) and is drawn to
+the wall family, whose own genes push it away. Those are two pairs in two picked worlds. Across six other worlds, thin families
+were not in general the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more
+families live on leavings, gave no more walls on eight seeds.
 
 A film of `organs-lamps-v8` (seed 207, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8

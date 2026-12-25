@@ -619,15 +619,17 @@ the wall family, whose own genes push it away.
 
 In `honeycomb-lamps-v8` that second family causes the walls. At tick 12,000 it is nine organisms out of 65,364, all descended
 from one random newcomer. With those nine taken out of the saved world, the wall family was still one broad body at tick 16,000.
-With nine random neighbours taken out instead, three times, a honeycomb formed every time:
+With nine random neighbours taken out instead, six times, a honeycomb formed every time:
 
 | Taken out at tick 12,000 | Chambers of 40 cells or more at tick 16,000 |
 |---|---:|
 | nothing | 11 |
 | the nine | 1 |
-| nine random neighbours | 8, 4 and 9 |
+| nine random neighbours | 8, 4, 9, 9, 7 and 7 |
 
-The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. To repeat it:
+The pictures agree with these counts, which matters, because pinholes in a broad body count as chambers too. The last
+three controls are `--control` 1, 2 and 3 below. To repeat it, with the pictures to judge by (the counts came from a separate
+script):
 
 ```bash
 flife v8 run presets/honeycomb-lamps-v8.toml --ticks 12000 --checkpoint out/saved.flv8
@@ -639,8 +641,8 @@ flife v8 run out/without.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures 
 flife v8 run out/control.flv8 --ticks 4000 --zoom 3 --center 392,188 --pictures out/control
 ```
 
-The pair does not carry its walls with it. Two hundred of the wall family and one hundred of the other, put into four new worlds at tick 8,000,
-built one walled body between them by tick 16,000, in the only world where the second family lived.
+The pair does not carry its walls with it. Two hundred of the wall family and one hundred of the other, put into four new
+worlds at tick 8,000, built one walled body between them by tick 16,000, in the only world where the second family lived.
 
 These are two pairs in two picked worlds, and one of them tested. Across six other worlds, thin families were not in general
 the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on

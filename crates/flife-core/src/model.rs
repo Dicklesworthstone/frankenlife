@@ -224,12 +224,21 @@ pub const FIELD_ECOLOGY_V8_FRESH_OFFSPRING: &str = "field-ecology-v8-fresh-offsp
 /// [`FIELD_ECOLOGY_V8`] with every field push switched off (no taxis control).
 pub const FIELD_ECOLOGY_V8_NO_PUSH: &str = "field-ecology-v8-no-push";
 
-/// Whether `model` names one of the three `field-ecology-v8*` models.
+/// [`FIELD_ECOLOGY_V8`] with pressure: where the organisms standing on the grid
+/// are denser than a declared rest density, each is pushed down the slope of
+/// that density, so no crowd can collapse onto one point. The rule reads the
+/// gridded count of organisms and names none of them.
+pub const FIELD_ECOLOGY_V8_PRESSURE: &str = "field-ecology-v8-pressure";
+
+/// Whether `model` names one of the four `field-ecology-v8*` models.
 #[must_use]
 pub fn is_v8_model(model: &str) -> bool {
     matches!(
         model,
-        FIELD_ECOLOGY_V8 | FIELD_ECOLOGY_V8_FRESH_OFFSPRING | FIELD_ECOLOGY_V8_NO_PUSH
+        FIELD_ECOLOGY_V8
+            | FIELD_ECOLOGY_V8_FRESH_OFFSPRING
+            | FIELD_ECOLOGY_V8_NO_PUSH
+            | FIELD_ECOLOGY_V8_PRESSURE
     )
 }
 

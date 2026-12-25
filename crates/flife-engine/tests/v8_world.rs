@@ -172,6 +172,79 @@ fn permuting_slots_changes_nothing_but_identity_numbers() {
     assert!(world.state().field == flipped.state().field);
 }
 
+/// A dark, empty field and no noise leave pressure as the only thing that can
+/// move anyone. 300 organisms stand in a disc of radius 1.5 cells round (20, 20);
+/// the rest stand alone, more than three cells from each other and from the disc.
+#[test]
+fn pressure_pushes_a_pile_apart_and_leaves_the_uncrowded_alone() {
+    let centre = 20.0_f32;
+    let crowd = |changes: &[(&str, &str)]| {
+        let mut dark = vec![
+            ("amplitude = 0.2", "amplitude = 0.0"),
+            ("noise = 0.009067238762366786", "noise = 0.0"),
+            ("initial_count = 1200", "initial_count = 340"),
+        ];
+        dark.extend_from_slice(changes);
+        let config = small(&dark);
+        let mut state = V8World::new(config.clone()).expect("world").into_state();
+        state.field.fill(0.0);
+        let mut live = 0;
+        for cell in state.cells.iter_mut().filter(|c| c.alive()) {
+            cell.pos = if live < 300 {
+                let (turn, out) = (live as f32 * 2.399_963, (live as f32 / 300.0).sqrt() * 1.5);
+                [centre + out * turn.cos(), centre + out * turn.sin()]
+            } else {
+                let k = live - 300;
+                [3.3 + 5.9 * (k % 10) as f32, 40.6 + 5.7 * (k / 10) as f32]
+            };
+            cell.vel = [0.0, 0.0];
+            live += 1;
+        }
+        assert_eq!(live, 340);
+        let mut world = V8World::from_state(config, state).expect("state fits");
+        world.step().expect("tick");
+        world.into_state().cells
+    };
+    let near = |c: &V8Cell| (c.pos[0] - centre).hypot(c.pos[1] - centre) < 4.0;
+
+    let plain = crowd(&[]);
+    assert!(
+        plain.iter().all(|c| c.vel == [0.0, 0.0]),
+        "V8 has no pressure"
+    );
+
+    let pressed = crowd(&[
+        (
+            "model = \"field-ecology-v8\"",
+            "model = \"field-ecology-v8-pressure\"",
+        ),
+        (
+            "[v8.life]",
+            "[v8.pressure]\nrest_density = 2.0\npressure_strength = 1.0\n\n[v8.life]",
+        ),
+    ]);
+    let (mut inside, mut outward) = (0, 0);
+    for cell in pressed.iter().filter(|c| c.alive() && c.age > 0) {
+        let speed = cell.vel[0].hypot(cell.vel[1]);
+        if near(cell) {
+            assert!(
+                speed <= 0.084_985,
+                "faster than one saturated push: {speed}"
+            );
+            let out = cell.vel[0] * (cell.pos[0] - centre) + cell.vel[1] * (cell.pos[1] - centre);
+            inside += 1;
+            outward += i32::from(out > 0.0);
+        } else {
+            assert_eq!(cell.vel, [0.0, 0.0], "an uncrowded organism moved");
+        }
+    }
+    assert!(inside > 250, "only {inside} left in the pile");
+    assert!(
+        outward * 10 > inside * 9,
+        "{outward} of {inside} go outward"
+    );
+}
+
 #[test]
 fn the_controls_remove_exactly_heredity_or_the_push() {
     let fresh = run(

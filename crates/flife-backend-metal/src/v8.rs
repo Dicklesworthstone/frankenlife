@@ -178,6 +178,10 @@ fn prelude(config: &ValidatedConfig, v8: &V8Config, medium: &V8Medium, lights: u
     ] {
         let _ = writeln!(out, "constant ulong {name} = {value}ul;");
     }
+    // Absent, the kernels are V8's to the letter.
+    if v8.pressure.is_some() {
+        out.push_str("#define PRESSURE 1\n");
+    }
     let energy = ("FOUNDER_ENERGY".to_owned(), run.population.initial_energy);
     let numbers = v8.numbers();
     for (name, value) in numbers

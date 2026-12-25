@@ -405,6 +405,26 @@ impl V8World {
             strength = 0.0;
         }
         push = [push[0] * strength, push[1] * strength];
+        if let Some(p) = &v8.pressure {
+            // Pressure: the same spline over the count of organisms per grid cell.
+            let (mut density, mut rise) = (0.0_f32, [0.0_f32; 2]);
+            for a in 0..3 {
+                let row = wrap(by as i32 + a as i32 - 1, h) * w;
+                for b in 0..3 {
+                    let n = self.counts[row + wrap(bx as i32 + b as i32 - 1, w)] as f32;
+                    let (value, slope_x, slope_y) = (wx[b] * wy[a], sx[b] * wy[a], wx[b] * sy[a]);
+                    density += value * n;
+                    rise[0] += slope_x * n;
+                    rise[1] += slope_y * n;
+                }
+            }
+            let over = density / p.rest_density as f32 - 1.0;
+            if over > 0.0 {
+                let back = p.pressure_strength as f32 * over / density;
+                push[0] -= back * rise[0];
+                push[1] -= back * rise[1];
+            }
+        }
         let limit = m.maximum_push as f32;
         let squash = limit / (limit + (push[0] * push[0] + push[1] * push[1]).sqrt());
         let damping = (m.damping as f32 * math::exp(gene(DAMPING) * core::f32::consts::LN_2))

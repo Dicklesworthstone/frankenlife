@@ -946,6 +946,11 @@ It is the reference that `flife-backend-metal`'s `v8` must equal bit for bit.
   slot order.
 - Controls are model identities of their own: `-fresh-offspring` gives each newborn a random genome, `-no-push`
   removes motion along gradients.
+- `field-ecology-v8-pressure` adds one rule, and only it may carry the `[v8.pressure]` table. In V8 nothing limits
+  how many organisms stand on one grid cell. Here each organism reads the tick's count of organisms per grid cell
+  through the same spline as the field. Where that density `d` exceeds `rest_density`, it is pushed by
+  `-pressure_strength * (d / rest_density - 1) * grad(d) / d`, added to its own pushes before the shared saturation
+  `maximum_push`. The count is a grid quantity, so the rule names no organism (INV-08). It moves no energy itself.
 - Tests: `tests/v8_world.rs`, and `flife-backend-metal`'s `tests/v8_metal.rs` for parity.
 - Not covered: sessions, the journal, run directories, experiments, inspection and interventions. A V8 world is
   driven directly by `flife v8` and the Studio, and checkpoints as one sealed file (`flife_field::v8_state`).

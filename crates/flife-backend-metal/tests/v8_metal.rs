@@ -100,6 +100,23 @@ fn a_full_pool_matches_the_reference_bit_for_bit() {
 }
 
 #[test]
+fn pressure_matches_the_reference_bit_for_bit() {
+    agree(
+        &[
+            (
+                "model = \"field-ecology-v8\"",
+                "model = \"field-ecology-v8-pressure\"",
+            ),
+            (
+                "[v8.life]",
+                "[v8.pressure]\nrest_density = 0.3\npressure_strength = 1.5\n\n[v8.life]",
+            ),
+        ],
+        &[1, 40, 120],
+    );
+}
+
+#[test]
 fn both_controls_match_the_reference_bit_for_bit() {
     for control in ["fresh-offspring", "no-push"] {
         let model = format!("model = \"field-ecology-v8-{control}\"");

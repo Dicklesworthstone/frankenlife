@@ -324,6 +324,26 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
     float strength = NO_PUSH ? 0.0f : P_push_strength * fexp(float(gene[PUSH_GAIN]) * 0.6931472f);
     px = px * strength;
     py = py * strength;
+#ifdef PRESSURE
+    // Pressure: the same spline over the count of organisms per grid cell.
+    float density = 0.0f, rise_x = 0.0f, rise_y = 0.0f;
+    for (int a = 0; a < 3; ++a) {
+        int row = wrap(int(by) + a - 1, H) * W;
+        for (int b = 0; b < 3; ++b) {
+            float n = float(counts[row + wrap(int(bx) + b - 1, W)]);
+            float value = wx[b] * wy[a], slope_x = sx[b] * wy[a], slope_y = wx[b] * sy[a];
+            density += value * n;
+            rise_x += slope_x * n;
+            rise_y += slope_y * n;
+        }
+    }
+    float over = density / P_rest_density - 1.0f;
+    if (over > 0.0f) {
+        float back = P_pressure_strength * over / density;
+        px -= back * rise_x;
+        py -= back * rise_y;
+    }
+#endif
     float squash = P_maximum_push / (P_maximum_push + precise::sqrt(px * px + py * py));
     float damping = clamp(P_damping * fexp(float(gene[DAMPING]) * 0.6931472f), 0.02f, 1.0f);
     vel.x = vel.x * (1.0f - damping) + px * squash + normal_draw(w.w[0]) * P_noise;

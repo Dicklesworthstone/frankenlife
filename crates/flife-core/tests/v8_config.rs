@@ -68,6 +68,26 @@ fn a_changed_constant_changes_the_run_and_a_control_changes_the_model() {
 }
 
 #[test]
+fn pressure_belongs_to_its_own_model_and_reaches_the_canonical_text() {
+    let table = "[v8.pressure]\nrest_density = 2.0\npressure_strength = 1.0\n\n[v8.life]";
+    let model = "model = \"field-ecology-v8-pressure\"";
+    let named = swap("model = \"field-ecology-v8\"", model);
+    let config = ValidatedConfig::from_toml(&named.replace("[v8.life]", table)).expect("validates");
+    assert!(config.inv08_pure_field());
+    let canonical = config.canonical_toml();
+    assert!(canonical.contains("[v8.pressure]"), "{canonical}");
+    let again = ValidatedConfig::from_toml(&canonical).expect("canonical parses");
+    assert_eq!(config.config_hash(), again.config_hash());
+
+    let plain = ValidatedConfig::from_toml(PRESET).expect("preset validates");
+    assert!(!plain.canonical_toml().contains("[v8.pressure]"));
+    for text in [named, swap("[v8.life]", table)] {
+        let found = issues(&text);
+        assert!(found.iter().any(|p| p == "v8.pressure"), "{found:?}");
+    }
+}
+
+#[test]
 fn rules_that_would_break_the_field_or_the_budget_are_refused() {
     for (from, to, path) in [
         (

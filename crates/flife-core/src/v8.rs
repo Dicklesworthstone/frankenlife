@@ -23,8 +23,8 @@ use serde::Deserialize;
 use crate::config::RunConfig;
 use crate::error::ConfigIssue;
 use crate::model::{
-    V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_RECURRENT_WIDTH, V8_SENSOR_WIDTH,
-    is_v8_model,
+    FIELD_ECOLOGY_V8_PRESSURE, V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_RECURRENT_WIDTH,
+    V8_SENSOR_WIDTH, is_v8_model,
 };
 use crate::schema::FloatBound;
 
@@ -209,6 +209,18 @@ v8_table! {
 }
 
 v8_table! {
+    /// `[v8.pressure]`: only for `field-ecology-v8-pressure`. Organisms leave
+    /// places denser than `rest_density` down the slope of the density.
+    V8PressureConfig, "v8.pressure" {
+        /// Organisms per grid cell up to which nothing pushes.
+        rest_density: Positive,
+        /// Push at twice the rest density along a relative slope of one per
+        /// grid cell, before the shared saturation `maximum_push`.
+        pressure_strength: NonNegative,
+    }
+}
+
+v8_table! {
     /// `[v8.life]`: the energy budget, division and death.
     V8LifeConfig, "v8.life" {
         /// Energy spent per tick to stay alive.
@@ -314,6 +326,8 @@ pub struct V8Config {
     pub uptake: V8UptakeConfig,
     /// Motion.
     pub motion: V8MotionConfig,
+    /// Pressure in crowds; present exactly for `field-ecology-v8-pressure`.
+    pub pressure: Option<V8PressureConfig>,
     /// Energy budget.
     pub life: V8LifeConfig,
     /// Mutation.
@@ -351,6 +365,9 @@ impl V8Config {
         self.sensing.push_numbers(&mut out);
         self.uptake.push_numbers(&mut out);
         self.motion.push_numbers(&mut out);
+        if let Some(pressure) = &self.pressure {
+            pressure.push_numbers(&mut out);
+        }
         self.life.push_numbers(&mut out);
         self.heredity.push_numbers(&mut out);
         self.founders.push_numbers(&mut out);
@@ -401,6 +418,12 @@ pub fn validate_v8(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
         );
         return;
     };
+    if v8.pressure.is_some() != (config.model == FIELD_ECOLOGY_V8_PRESSURE) {
+        add(
+            "v8.pressure",
+            format!("[v8.pressure] belongs to `{FIELD_ECOLOGY_V8_PRESSURE}`, which requires it"),
+        );
+    }
     if config.contact.is_some() {
         add(
             "contact",

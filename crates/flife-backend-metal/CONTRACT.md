@@ -572,6 +572,7 @@ duplication.
 **`field-ecology-v8` (`v8`; `flife-uew`).** A whole engine, not a phase backend: the world lives on the device and
 the host moves only the lights. After any number of ticks its state has the digest of `flife-engine`'s `v8_world`.
 - Up to 16 ticks go in one command. Slots are handed out in ascending order, never in the order threads finish.
+- `field-ecology-v8-pressure` compiles its rule in; for every other model the kernels do not contain it.
 - The picture never changes the world (INV-09). Each organism is a disc of `v8.visual.cell_radius`, cut where a
   neighbour is nearer: bevelled close up, and brighter where crowded from afar, where discs overlap too much to count.
 - Colour comes from the push genes and the aim, averaged over about 50 ticks. The average is presentation, so a

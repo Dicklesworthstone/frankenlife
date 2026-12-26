@@ -499,6 +499,18 @@ pub static REGISTRY: &[AlgorithmEntry] = &[
         "V8-EPIC, §5.4, §17.2",
         "V8-01",
     ),
+    entry(
+        "field-ecology-v8-range",
+        Role::Model,
+        "V8-EPIC, §6.1, §17.2",
+        "V8-01",
+    ),
+    entry(
+        "field-ecology-v8-crossfeed",
+        Role::Model,
+        "V8-EPIC, §5.3, §17.2",
+        "V8-01",
+    ),
     entry("channel-weber-104-v8", Role::SensorSchema, "V8-01", "V8-01"),
     entry(
         "independent-channel-recurrent-mlp-v8",

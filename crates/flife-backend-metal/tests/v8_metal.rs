@@ -117,6 +117,34 @@ fn pressure_matches_the_reference_bit_for_bit() {
 }
 
 #[test]
+fn cross_feeding_matches_the_reference_bit_for_bit() {
+    agree(
+        &[(
+            "model = \"field-ecology-v8\"",
+            "model = \"field-ecology-v8-crossfeed\"",
+        )],
+        &[1, 40, 120],
+    );
+}
+
+#[test]
+fn the_far_sense_matches_the_reference_bit_for_bit() {
+    agree(
+        &[
+            (
+                "model = \"field-ecology-v8\"",
+                "model = \"field-ecology-v8-range\"",
+            ),
+            (
+                "[v8.life]",
+                "[v8.range]\nmaximum_range = 14.0\nfar_strength = 0.7\nrange_cost = 1e-5\n\n[v8.life]",
+            ),
+        ],
+        &[1, 40, 120],
+    );
+}
+
+#[test]
 fn both_controls_match_the_reference_bit_for_bit() {
     for control in ["fresh-offspring", "no-push"] {
         let model = format!("model = \"field-ecology-v8-{control}\"");

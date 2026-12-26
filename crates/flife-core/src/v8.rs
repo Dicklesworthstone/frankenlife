@@ -23,8 +23,8 @@ use serde::Deserialize;
 use crate::config::RunConfig;
 use crate::error::ConfigIssue;
 use crate::model::{
-    FIELD_ECOLOGY_V8_PRESSURE, V8_ACTION_WIDTH, V8_CHANNELS, V8_GENOME_LENGTH, V8_RECURRENT_WIDTH,
-    V8_SENSOR_WIDTH, is_v8_model,
+    FIELD_ECOLOGY_V8_PRESSURE, FIELD_ECOLOGY_V8_RANGE, V8_ACTION_WIDTH, V8_CHANNELS,
+    V8_GENOME_LENGTH, V8_RECURRENT_WIDTH, V8_SENSOR_WIDTH, is_v8_model,
 };
 use crate::schema::FloatBound;
 
@@ -209,6 +209,21 @@ v8_table! {
 }
 
 v8_table! {
+    /// `[v8.range]`: only for `field-ecology-v8-range`. Each organism also
+    /// senses at an inherited distance between one grid cell and
+    /// `maximum_range`, and pays upkeep for that distance.
+    V8RangeConfig, "v8.range" {
+        /// Farthest inherited sensing distance, grid cells.
+        maximum_range: Positive,
+        /// Weight of the far slope for an inherited weight of one. The far
+        /// slope is the relative difference across the range, so at most one.
+        far_strength: NonNegative,
+        /// Extra energy spent per tick for each grid cell of inherited distance.
+        range_cost: NonNegative,
+    }
+}
+
+v8_table! {
     /// `[v8.pressure]`: only for `field-ecology-v8-pressure`. Organisms leave
     /// places denser than `rest_density` down the slope of the density.
     V8PressureConfig, "v8.pressure" {
@@ -322,6 +337,8 @@ pub struct V8Config {
     pub light: V8LightConfig,
     /// Sensing.
     pub sensing: V8SensingConfig,
+    /// The far sense; present exactly for `field-ecology-v8-range`.
+    pub range: Option<V8RangeConfig>,
     /// Eating and waste.
     pub uptake: V8UptakeConfig,
     /// Motion.
@@ -363,6 +380,9 @@ impl V8Config {
             });
         }
         self.sensing.push_numbers(&mut out);
+        if let Some(range) = &self.range {
+            range.push_numbers(&mut out);
+        }
         self.uptake.push_numbers(&mut out);
         self.motion.push_numbers(&mut out);
         if let Some(pressure) = &self.pressure {
@@ -423,6 +443,21 @@ pub fn validate_v8(config: &RunConfig, issues: &mut Vec<ConfigIssue>) {
             "v8.pressure",
             format!("[v8.pressure] belongs to `{FIELD_ECOLOGY_V8_PRESSURE}`, which requires it"),
         );
+    }
+    if v8.range.is_some() != (config.model == FIELD_ECOLOGY_V8_RANGE) {
+        add(
+            "v8.range",
+            format!("[v8.range] belongs to `{FIELD_ECOLOGY_V8_RANGE}`, which requires it"),
+        );
+    }
+    if let Some(range) = &v8.range {
+        let side = config.world.grid_width.min(config.world.grid_height);
+        if !(1.0..=f64::from(side) / 2.0).contains(&range.maximum_range) {
+            add(
+                "v8.range.maximum_range",
+                "must lie between 1 grid cell and half the shorter side of the world".to_owned(),
+            );
+        }
     }
     if config.contact.is_some() {
         add(

@@ -250,6 +250,41 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
             }
         }
     }
+#ifdef FAR_SENSE
+    // Far sense: on each axis, the relative difference between two points an
+    // inherited distance away on either side, read bilinearly and weighed by
+    // how much there is to smell out there.
+    const int SENSE_RANGE = 98, SENSE_FAR = 99;
+    float share = 0.5f * (clamp(float(gene[SENSE_RANGE]), -1.0f, 1.0f) + 1.0f);
+    float reach = fexp(share * fln(P_maximum_range));
+    float weight = P_far_strength * float(gene[SENSE_FAR]);
+    float beyond[2][F];
+    for (int axis = 0; axis < 2; ++axis) {
+        float seen[2][F];
+        for (int side = 0; side < 2; ++side) {
+            float step = side == 0 ? reach : -reach;
+            float x = axis == 0 ? qx + step : qx, y = axis == 0 ? qy : qy + step;
+            float x0 = floor(x), y0 = floor(y);
+            float u = x - x0, v = y - y0;
+            float ux[2] = {1.0f - u, u}, uy[2] = {1.0f - v, v};
+            for (int c = 0; c < F; ++c) seen[side][c] = 0.0f;
+            for (int a = 0; a < 2; ++a) {
+                int row = wrap(int(y0) + a, H) * W;
+                for (int b = 0; b < 2; ++b) {
+                    device const float* z = field + (row + wrap(int(x0) + b, W)) * F;
+                    float value = ux[b] * uy[a];
+                    for (int c = 0; c < F; ++c) seen[side][c] += value * z[c];
+                }
+            }
+        }
+        for (int c = 0; c < F; ++c) {
+            float sum = seen[0][c] + seen[1][c];
+            float there = 0.5f * sum;
+            float slope = weight * (seen[0][c] - seen[1][c]) / (sum + 2.0f * P_presence_floor);
+            beyond[axis][c] = slope * (there / (there + P_half_presence));
+        }
+    }
+#endif
     float input[INPUTS];
     for (int c = 0; c < F; ++c) {
         float scale = 1.0f / (level[c] + P_presence_floor);
@@ -258,6 +293,10 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
         input[c] = 0.4f * fln(1.0f + level[c] / P_presence_floor);
         input[F + c] = clamp(gx[c] * P_gradient_gain, -2.0f, 2.0f);
         input[2 * F + c] = clamp(gy[c] * P_gradient_gain, -2.0f, 2.0f);
+#ifdef FAR_SENSE
+        input[F + c] = clamp((gx[c] + beyond[0][c]) * P_gradient_gain, -2.0f, 2.0f);
+        input[2 * F + c] = clamp((gy[c] + beyond[1][c]) * P_gradient_gain, -2.0f, 2.0f);
+#endif
     }
     int here = standing_on(pos, w.w[2]);
     float crowd = float(max(counts[here], 1u));
@@ -313,11 +352,21 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
         taken[c] = int(floor(grant * QUANTA));
         grant = float(taken[c]) * (1.0f / QUANTA);
         eaten += grant;
+#ifdef CROSSFEED
+        // What it is writing itself does not feed it.
+        nourishment += float(gene[c]) * grant * (1.0f - aim[c] / total);
+#else
         nourishment += float(gene[c]) * grant;
+#endif
         float presence = level[c] / (level[c] + P_half_presence);
         float strength = float(gene[PUSH + c]) * (1.0f + P_gate_coupling * (2.0f * gate[c] - 1.0f)) * presence;
         px += strength * gx[c];
         py += strength * gy[c];
+#ifdef FAR_SENSE
+        float drive = float(gene[PUSH + c]) * (1.0f + P_gate_coupling * (2.0f * gate[c] - 1.0f));
+        px += drive * beyond[0][c];
+        py += drive * beyond[1][c];
+#endif
     }
 
     // Move.
@@ -356,6 +405,9 @@ kernel void v8_live(device Cell* cells [[buffer(0)]], device const half* genomes
 
     // Spend, and return what is recycled along the aim.
     float spend = P_upkeep * (1.0f + float(cell.age) * P_ageing_rate);
+#ifdef FAR_SENSE
+    spend += P_range_cost * reach;
+#endif
     spend += P_movement_cost * (vel.x * vel.x + vel.y * vel.y);
     if (output[2] > 0.0f) spend += P_write_fraction * fsigmoid(output[3]) * cell.energy;
     float left = cell.energy + nourishment - spend;

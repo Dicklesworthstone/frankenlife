@@ -24,6 +24,11 @@ pub const RATE: usize = 2 * PUSH;
 pub const DAMPING: usize = 3 * PUSH;
 /// Overall push gene, a power of two.
 pub const PUSH_GAIN: usize = DAMPING + 1;
+/// Sensing range gene: -1 or less senses at one grid cell, 1 or more at the
+/// declared maximum, geometric between. Only `field-ecology-v8-range` reads it.
+pub const SENSE_RANGE: usize = PUSH_GAIN + 1;
+/// Signed weight of the far slope. Only `field-ecology-v8-range` reads it.
+pub const SENSE_FAR: usize = SENSE_RANGE + 1;
 /// First input weight.
 pub const INPUT_WEIGHTS: usize = V8_CHEMISTRY_GENES as usize;
 /// First recurrent weight.

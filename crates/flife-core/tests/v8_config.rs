@@ -88,6 +88,35 @@ fn pressure_belongs_to_its_own_model_and_reaches_the_canonical_text() {
 }
 
 #[test]
+fn the_far_sense_belongs_to_its_own_model_and_fits_the_world() {
+    let table = "[v8.range]\nmaximum_range = 24.0\nfar_strength = 0.5\n\
+                 range_cost = 1e-6\n\n[v8.life]";
+    let model = "model = \"field-ecology-v8-range\"";
+    let named = swap("model = \"field-ecology-v8\"", model);
+    let whole = named.replace("[v8.life]", table);
+    let config = ValidatedConfig::from_toml(&whole).expect("validates");
+    assert!(config.inv08_pure_field());
+    let canonical = config.canonical_toml();
+    assert!(canonical.contains("[v8.range]"), "{canonical}");
+    let again = ValidatedConfig::from_toml(&canonical).expect("canonical parses");
+    assert_eq!(config.config_hash(), again.config_hash());
+
+    let plain = ValidatedConfig::from_toml(PRESET).expect("preset validates");
+    assert!(!plain.canonical_toml().contains("[v8.range]"));
+    for text in [named, swap("[v8.life]", table)] {
+        let found = issues(&text);
+        assert!(found.iter().any(|p| p == "v8.range"), "{found:?}");
+    }
+    for range in ["0.5", "100000.0"] {
+        let found = issues(&whole.replace("range = 24.0", &format!("range = {range}")));
+        assert!(
+            found.iter().any(|p| p == "v8.range.maximum_range"),
+            "{range}: {found:?}"
+        );
+    }
+}
+
+#[test]
 fn rules_that_would_break_the_field_or_the_budget_are_refused() {
     for (from, to, path) in [
         (

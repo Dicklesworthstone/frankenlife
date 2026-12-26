@@ -5,10 +5,13 @@
 use std::collections::{BTreeMap, HashSet};
 
 use flife_core::ValidatedConfig;
+use flife_core::binary16::F16;
 use flife_core::rng::SemanticRng;
 use flife_engine::v8_world::{HIDDEN, V8State, V8World};
 use flife_field::v8::{V8Cell, v8_table};
-use flife_genome::v8::{GENOME, founder};
+use flife_genome::v8::{
+    GENOME, OUTPUT_BIASES, OUTPUT_WEIGHTS, PUSH, RATE, SENSE_FAR, SENSE_RANGE, founder,
+};
 
 const PRESET: &str = include_str!("../../../presets/foam-uniform-v8.toml");
 
@@ -243,6 +246,174 @@ fn pressure_pushes_a_pile_apart_and_leaves_the_uncrowded_alone() {
         outward * 10 > inside * 9,
         "{outward} of {inside} go outward"
     );
+}
+
+/// Four crowds stand in complete darkness, 12 cells left, right, above and below
+/// a small patch of channel 0. Whoever inherits a positive far weight has to set
+/// off straight towards it, whoever inherits a negative one straight away.
+#[test]
+fn a_far_sense_moves_organisms_that_stand_in_the_dark() {
+    const ARMS: [[f32; 2]; 4] = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
+    let half = |x: f64| F16::from_f64(x).to_bits();
+    let start = |changes: &[(&str, &str)]| {
+        let mut dark = vec![
+            ("amplitude = 0.2", "amplitude = 0.0"),
+            ("noise = 0.009067238762366786", "noise = 0.0"),
+            ("initial_count = 1200", "initial_count = 80"),
+        ];
+        dark.extend_from_slice(changes);
+        let config = small(&dark);
+        let mut state = V8World::new(config.clone()).expect("world").into_state();
+        state.field.fill(0.0);
+        for y in 30..35 {
+            for x in 30..35 {
+                state.field[(y * 64 + x) * 32] = 1.0;
+            }
+        }
+        let mut live = 0;
+        for (slot, cell) in state.cells.iter_mut().enumerate() {
+            if !cell.alive() {
+                continue;
+            }
+            // `ARMS` points from the organism to the patch.
+            let arm = ARMS[live % 4];
+            cell.pos = [32.5 - 12.0 * arm[0], 32.5 - 12.0 * arm[1]];
+            cell.vel = [0.0, 0.0];
+            let genes = &mut state.genomes[slot * GENOME..(slot + 1) * GENOME];
+            genes[PUSH] = half(1.0);
+            genes[SENSE_RANGE] = half(1.0);
+            genes[SENSE_FAR] = half(if live % 8 < 4 { 1.0 } else { -1.0 });
+            live += 1;
+        }
+        assert_eq!(live, 80);
+        let before: BTreeMap<_, _> = state
+            .cells
+            .iter()
+            .zip(state.genomes.chunks(GENOME))
+            .filter(|(c, _)| c.alive())
+            .map(|(c, g)| (c.id, (c.pos, F16::from_bits(g[SENSE_FAR]).to_f32())))
+            .collect();
+        let mut world = V8World::from_state(config, state).expect("state fits");
+        world.step().expect("tick");
+        (before, world.into_state().cells)
+    };
+
+    let (known, plain) = start(&[]);
+    let stayed = |c: &&V8Cell| c.alive() && known.contains_key(&c.id);
+    assert!(plain.iter().filter(stayed).count() > 60);
+    for cell in plain.iter().filter(stayed) {
+        assert_eq!(cell.vel, [0.0, 0.0], "V8 smells nothing from here");
+    }
+
+    let model = (
+        "model = \"field-ecology-v8\"",
+        "model = \"field-ecology-v8-range\"",
+    );
+    let table = |strength: &str, cost: &str| {
+        format!(
+            "[v8.range]\nmaximum_range = 12.0\nfar_strength = {strength}\n\
+             range_cost = {cost}\n\n[v8.life]"
+        )
+    };
+    let (known, far) = start(&[model, ("[v8.life]", &table("1.0", "0.0"))]);
+    let mut moved = 0;
+    for cell in far.iter().filter(|c| c.alive()) {
+        let Some((from, weight)) = known.get(&cell.id) else {
+            continue;
+        };
+        let to_patch = [32.5 - from[0], 32.5 - from[1]];
+        let along = (cell.vel[0] * to_patch[0] + cell.vel[1] * to_patch[1]) / 12.0;
+        let across = (cell.vel[0] * to_patch[1] - cell.vel[1] * to_patch[0]) / 12.0;
+        assert!(along * weight > 1.0e-4, "weight {weight}: speed {along}");
+        assert!(across.abs() < 1.0e-6, "sideways {across}");
+        moved += 1;
+    }
+    assert!(moved > 60, "only {moved} left");
+
+    // With no pull from afar, two worlds that differ only in what sensing costs
+    // stay alike, but for 12 cells of distance paid by each organism.
+    let (_, free) = start(&[model, ("[v8.life]", &table("0.0", "0.0"))]);
+    let (_, paid) = start(&[model, ("[v8.life]", &table("0.0", "0.001"))]);
+    let settled = |c: &&V8Cell| c.alive() && c.age > 0 && known.contains_key(&c.id);
+    let energy: BTreeMap<_, _> = free
+        .iter()
+        .filter(settled)
+        .map(|c| (c.id, c.energy))
+        .collect();
+    let mut compared = 0;
+    for cell in paid.iter().filter(settled) {
+        let cost = energy[&cell.id] - cell.energy;
+        assert!((cost - 0.012).abs() < 1.0e-5, "paid {cost}");
+        compared += 1;
+    }
+    assert!(compared > 60, "only {compared} to compare");
+}
+
+/// Everyone here digests channel 0 only. Half of them write their waste to channel
+/// 0 too, the others to channel 1. Under cross-feeding a meal is worth nothing to
+/// the first half and as much as in V8 to the second.
+#[test]
+fn under_cross_feeding_nobody_lives_on_its_own_waste() {
+    let half = |x: f64| F16::from_f64(x).to_bits();
+    let after = |changes: &[(&str, &str)]| {
+        let mut quiet = vec![
+            ("amplitude = 0.2", "amplitude = 0.0"),
+            ("initial_count = 1200", "initial_count = 80"),
+        ];
+        quiet.extend_from_slice(changes);
+        let config = small(&quiet);
+        let mut state = V8World::new(config.clone()).expect("world").into_state();
+        for (at, food) in state.field.iter_mut().enumerate() {
+            *food = if at % 32 == 0 { 1.0 } else { 0.0 };
+        }
+        let mut own_waste = BTreeMap::new();
+        for (slot, cell) in state.cells.iter_mut().enumerate() {
+            if !cell.alive() {
+                continue;
+            }
+            cell.energy = 0.25; // too little to divide
+            let writes = own_waste.len() % 2;
+            own_waste.insert(cell.id, writes == 0);
+            let genes = &mut state.genomes[slot * GENOME..(slot + 1) * GENOME];
+            genes[..PUSH].fill(0);
+            genes[0] = half(1.0);
+            genes[RATE] = half(1.0);
+            // The biases alone decide what it writes to.
+            genes[OUTPUT_WEIGHTS..OUTPUT_BIASES + 36].fill(0);
+            genes[OUTPUT_BIASES + 4 + writes] = half(8.0);
+        }
+        let mut world = V8World::from_state(config, state).expect("state fits");
+        let s = world.step().expect("tick");
+        assert!(s.residual.abs() <= 2.0e-7 * (s.field_energy + s.organism_energy));
+        let energy: BTreeMap<_, _> = (world.state().cells.iter())
+            .filter(|c| c.alive() && own_waste.contains_key(&c.id))
+            .map(|c| (c.id, c.energy))
+            .collect();
+        (own_waste, energy)
+    };
+
+    let (own_waste, plain) = after(&[]);
+    let (_, crossfeed) = after(&[(
+        "model = \"field-ecology-v8\"",
+        "model = \"field-ecology-v8-crossfeed\"",
+    )]);
+    let mut seen = [0, 0];
+    for (id, &own) in &own_waste {
+        let (Some(&fed), Some(&now)) = (plain.get(id), crossfeed.get(id)) else {
+            continue;
+        };
+        if own {
+            assert!(now < 0.25 && fed > now, "{id}: {fed} in V8, {now} here");
+        } else {
+            assert_eq!(
+                now.to_bits(),
+                fed.to_bits(),
+                "{id}: {fed} in V8, {now} here"
+            );
+        }
+        seen[usize::from(own)] += 1;
+    }
+    assert!(seen.iter().all(|&n| n > 25), "only {seen:?} to compare");
 }
 
 #[test]

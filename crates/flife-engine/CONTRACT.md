@@ -951,6 +951,19 @@ It is the reference that `flife-backend-metal`'s `v8` must equal bit for bit.
   through the same spline as the field. Where that density `d` exceeds `rest_density`, it is pushed by
   `-pressure_strength * (d / rest_density - 1) * grad(d) / d`, added to its own pushes before the shared saturation
   `maximum_push`. The count is a grid quantity, so the rule names no organism (INV-08). It moves no energy itself.
+- `field-ecology-v8-range` adds a far sense, and only it may carry the `[v8.range]` table. In V8 an organism senses
+  the slope under its feet and nothing beyond. Here it also reads every channel at two points on each axis, an
+  inherited distance `r` away on either side: `r = maximum_range ^ ((g98 + 1) / 2)`, with gene 98 held in `[-1, 1]`.
+  With `A` and `B` the two readings and `m` their mean, the far slope is
+  `far_strength * g99 * (A - B) / (A + B + 2 * presence_floor) * m / (m + half_presence)`. The network sees near and
+  far slope summed. The channel's push acts on the near slope as before, and on the far slope without the factor
+  for the smell under its feet, so that an organism in the dark can still follow one. A negative gene 99 turns what
+  attracts near into what repels far. V8 draws, inherits and mutates both genes but never reads them. The distance
+  costs `range_cost * r` of upkeep per tick (plan §5.6). The rule reads only the field (INV-08).
+- `field-ecology-v8-crossfeed` has no table and changes one line: a meal from channel `c` feeds the organism by
+  `value * meal * (1 - a_c)`, where `a_c` is the share of its waste it writes to `c` in that tick. In V8 an organism
+  can write to the channel it eats and live on its own waste. Here it needs others that write what it eats, or it has
+  to change what it writes. What it cannot digest goes back to the field like any other waste, so the account closes.
 - Tests: `tests/v8_world.rs`, and `flife-backend-metal`'s `tests/v8_metal.rs` for parity.
 - Not covered: sessions, the journal, run directories, experiments, inspection and interventions. A V8 world is
   driven directly by `flife v8` and the Studio, and checkpoints as one sealed file (`flife_field::v8_state`).

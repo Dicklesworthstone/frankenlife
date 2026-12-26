@@ -7,7 +7,9 @@
 
 use std::fmt::Write as _;
 
-use flife_core::model::{FIELD_ECOLOGY_V8_FRESH_OFFSPRING, FIELD_ECOLOGY_V8_NO_PUSH};
+use flife_core::model::{
+    FIELD_ECOLOGY_V8_CROSSFEED, FIELD_ECOLOGY_V8_FRESH_OFFSPRING, FIELD_ECOLOGY_V8_NO_PUSH,
+};
 use flife_core::rng::{SemanticRng, Stream};
 use flife_core::v8::V8Config;
 use flife_core::{CoreError, ValidatedConfig};
@@ -182,6 +184,12 @@ fn prelude(config: &ValidatedConfig, v8: &V8Config, medium: &V8Medium, lights: u
     // Absent, the kernels are V8's to the letter.
     if v8.pressure.is_some() {
         out.push_str("#define PRESSURE 1\n");
+    }
+    if v8.range.is_some() {
+        out.push_str("#define FAR_SENSE 1\n");
+    }
+    if run.model == FIELD_ECOLOGY_V8_CROSSFEED {
+        out.push_str("#define CROSSFEED 1\n");
     }
     let energy = ("FOUNDER_ENERGY".to_owned(), run.population.initial_energy);
     let numbers = v8.numbers();

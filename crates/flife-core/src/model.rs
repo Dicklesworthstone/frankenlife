@@ -230,7 +230,18 @@ pub const FIELD_ECOLOGY_V8_NO_PUSH: &str = "field-ecology-v8-no-push";
 /// gridded count of organisms and names none of them.
 pub const FIELD_ECOLOGY_V8_PRESSURE: &str = "field-ecology-v8-pressure";
 
-/// Whether `model` names one of the four `field-ecology-v8*` models.
+/// [`FIELD_ECOLOGY_V8`] with a far sense: besides the slope under its feet, each
+/// organism smells the difference between two points an inherited distance away
+/// on either side, and an inherited signed weight says whether what draws it
+/// near also draws it, or drives it off, from afar.
+pub const FIELD_ECOLOGY_V8_RANGE: &str = "field-ecology-v8-range";
+
+/// [`FIELD_ECOLOGY_V8`] in which nobody digests its own waste: a meal from the
+/// channel an organism is writing to feeds it only by the share it writes
+/// elsewhere. In V8 one family can eat what it has just written.
+pub const FIELD_ECOLOGY_V8_CROSSFEED: &str = "field-ecology-v8-crossfeed";
+
+/// Whether `model` names one of the six `field-ecology-v8*` models.
 #[must_use]
 pub fn is_v8_model(model: &str) -> bool {
     matches!(
@@ -239,6 +250,8 @@ pub fn is_v8_model(model: &str) -> bool {
             | FIELD_ECOLOGY_V8_FRESH_OFFSPRING
             | FIELD_ECOLOGY_V8_NO_PUSH
             | FIELD_ECOLOGY_V8_PRESSURE
+            | FIELD_ECOLOGY_V8_RANGE
+            | FIELD_ECOLOGY_V8_CROSSFEED
     )
 }
 
@@ -256,7 +269,8 @@ pub const V8_RECURRENT_WIDTH: u32 = 16;
 pub const V8_ACTION_WIDTH: u32 = 68;
 
 /// `field-ecology-v8` inherited chemistry: 32 energy values, 32 pushes,
-/// 32 uptake rates, damping, push gain and two unused values.
+/// 32 uptake rates, damping, push gain, sensing range and far weight. Only
+/// [`FIELD_ECOLOGY_V8_RANGE`] reads the last two.
 pub const V8_CHEMISTRY_GENES: u32 = 100;
 
 /// Heritable values of one `field-ecology-v8` genome: the chemistry, then

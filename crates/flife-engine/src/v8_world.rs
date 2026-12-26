@@ -13,8 +13,8 @@
 
 use flife_core::binary16::F16;
 use flife_core::model::{
-    FIELD_ECOLOGY_V8_FRESH_OFFSPRING, FIELD_ECOLOGY_V8_NO_PUSH, V8_ACTION_WIDTH,
-    V8_RECURRENT_WIDTH, V8_SENSOR_WIDTH,
+    FIELD_ECOLOGY_V8_CROSSFEED, FIELD_ECOLOGY_V8_FRESH_OFFSPRING, FIELD_ECOLOGY_V8_NO_PUSH,
+    V8_ACTION_WIDTH, V8_RECURRENT_WIDTH, V8_SENSOR_WIDTH,
 };
 use flife_core::rng::{Address, Block, Lane, LaneKind, SemanticRng, Stream};
 use flife_core::v8::{V8Config, math, normal, uniform};
@@ -23,7 +23,7 @@ use flife_field::v8::{CHANNELS, QUANTA, V8Cell, V8Medium, v8_table};
 pub use flife_field::v8_state::V8State;
 use flife_genome::v8::{
     DAMPING, GENOME, HIDDEN_BIASES, INPUT_WEIGHTS, OUTPUT_BIASES, OUTPUT_WEIGHTS, PUSH, PUSH_GAIN,
-    RATE, RECURRENT_WEIGHTS, founder, mutate,
+    RATE, RECURRENT_WEIGHTS, SENSE_FAR, SENSE_RANGE, founder, mutate,
 };
 
 /// Network inputs.
@@ -312,6 +312,45 @@ impl V8World {
             }
         }
         let floor = v8.sensing.presence_floor as f32;
+        // Far sense: on each axis, the relative difference between two points an
+        // inherited distance away on either side, read bilinearly and weighed by
+        // how much there is to smell out there.
+        let (mut beyond, mut reach) = ([[0.0_f32; CHANNELS]; 2], 0.0_f32);
+        if let Some(range) = &v8.range {
+            let half = v8.sensing.half_presence as f32;
+            let share = 0.5 * (gene(SENSE_RANGE).clamp(-1.0, 1.0) + 1.0);
+            reach = math::exp(share * math::ln(range.maximum_range as f32));
+            let weight = range.far_strength as f32 * gene(SENSE_FAR);
+            for (axis, slopes) in beyond.iter_mut().enumerate() {
+                let mut seen = [[0.0_f32; CHANNELS]; 2];
+                for (step, sums) in [reach, -reach].into_iter().zip(&mut seen) {
+                    let (x, y) = if axis == 0 {
+                        (qx + step, qy)
+                    } else {
+                        (qx, qy + step)
+                    };
+                    let (x0, y0) = (x.floor(), y.floor());
+                    let (u, v) = (x - x0, y - y0);
+                    let (ux, uy) = ([1.0 - u, u], [1.0 - v, v]);
+                    for (a, wy) in uy.into_iter().enumerate() {
+                        let row = wrap(y0 as i32 + a as i32, h) * w;
+                        for (b, wx) in ux.into_iter().enumerate() {
+                            let at = (row + wrap(x0 as i32 + b as i32, w)) * CHANNELS;
+                            let value = wx * wy;
+                            for (sum, &z) in sums.iter_mut().zip(&self.state.field[at..]) {
+                                *sum += value * z;
+                            }
+                        }
+                    }
+                }
+                for (c, slope) in slopes.iter_mut().enumerate() {
+                    let sum = seen[0][c] + seen[1][c];
+                    let there = 0.5 * sum;
+                    *slope = weight * (seen[0][c] - seen[1][c]) / (sum + 2.0 * floor);
+                    *slope *= there / (there + half);
+                }
+            }
+        }
         let gain = v8.sensing.gradient_gain as f32;
         let mut input = [0.0_f32; INPUTS];
         for c in 0..CHANNELS {
@@ -321,6 +360,10 @@ impl V8World {
             input[c] = 0.4 * math::ln(1.0 + level[c] / floor);
             input[CHANNELS + c] = (gx[c] * gain).clamp(-2.0, 2.0);
             input[2 * CHANNELS + c] = (gy[c] * gain).clamp(-2.0, 2.0);
+            if v8.range.is_some() {
+                input[CHANNELS + c] = ((gx[c] + beyond[0][c]) * gain).clamp(-2.0, 2.0);
+                input[2 * CHANNELS + c] = ((gy[c] + beyond[1][c]) * gain).clamp(-2.0, 2.0);
+            }
         }
         let here = standing_on(cell.pos, words[2], [w, h]);
         let crowd = self.counts[here].max(1) as f32;
@@ -380,6 +423,7 @@ impl V8World {
         let diet = (v8.uptake.diet_breadth as f32 / appetite.max(1.0e-6)).min(1.0);
         let thin = v8.uptake.cooperative_half_saturation as f32 + 1.0e-9;
         let (mut taken, mut eaten, mut nourishment) = ([0_i32; CHANNELS], 0.0_f32, 0.0_f32);
+        let crossfeed = self.config.config().model == FIELD_ECOLOGY_V8_CROSSFEED;
         let mut push = [0.0_f32; 2];
         for c in 0..CHANNELS {
             let food = self.state.field[here * CHANNELS + c];
@@ -389,12 +433,22 @@ impl V8World {
             taken[c] = (grant * QUANTA).floor() as i32;
             let grant = taken[c] as f32 * (1.0 / QUANTA);
             eaten += grant;
-            nourishment += gene(c) * grant;
+            nourishment += if crossfeed {
+                // What it is writing itself does not feed it.
+                gene(c) * grant * (1.0 - aim[c] / total)
+            } else {
+                gene(c) * grant
+            };
             let coupling = v8.motion.gate_coupling as f32;
             let presence = level[c] / (level[c] + v8.sensing.half_presence as f32);
             let strength = gene(PUSH + c) * (1.0 + coupling * (2.0 * gate[c] - 1.0)) * presence;
             push[0] += strength * gx[c];
             push[1] += strength * gy[c];
+            if v8.range.is_some() {
+                let drive = gene(PUSH + c) * (1.0 + coupling * (2.0 * gate[c] - 1.0));
+                push[0] += drive * beyond[0][c];
+                push[1] += drive * beyond[1][c];
+            }
         }
 
         // Move.
@@ -442,6 +496,9 @@ impl V8World {
         // Spend, and return what is recycled along the aim.
         let life = &v8.life;
         let mut spend = life.upkeep as f32 * (1.0 + cell.age as f32 * life.ageing_rate as f32);
+        if let Some(range) = &v8.range {
+            spend += range.range_cost as f32 * reach;
+        }
         spend +=
             life.movement_cost as f32 * (cell.vel[0] * cell.vel[0] + cell.vel[1] * cell.vel[1]);
         if output[2] > 0.0 {

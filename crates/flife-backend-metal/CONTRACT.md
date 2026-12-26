@@ -573,7 +573,8 @@ duplication.
 the host moves only the lights. After any number of ticks its state has the digest of `flife-engine`'s `v8_world`.
 - Two ticks go in one command: the screen shares the device and waits for a whole command. Slots are handed out in
   ascending order, never in the order threads finish.
-- `field-ecology-v8-pressure` compiles its rule in; for every other model the kernels do not contain it.
+- `field-ecology-v8-pressure`, `field-ecology-v8-range` and `field-ecology-v8-crossfeed` each compile their rule in;
+  for every other model the kernels do not contain it.
 - The picture never changes the world (INV-09). Each organism is a disc of `v8.visual.cell_radius`, cut where a
   neighbour is nearer: bevelled close up, and brighter where crowded from afar, where discs overlap too much to count.
 - Colour comes from the push genes and the aim, averaged over about 50 ticks. The average is presentation, so a

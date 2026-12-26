@@ -324,6 +324,8 @@ export type V8Still = Omit<V3Still, "group"> & {
   group: "flagship" | "control";
   /** The share of the field's cells with no organism in them. */
   empty: number;
+  /** An experiment on organisms written by hand: the saved world its command starts from. `preset` only gave it its constants. */
+  handmade?: { start_sha256: string; start_tick: number };
 };
 
 /** The Version 8 stills (lib/v8-stills.json). */

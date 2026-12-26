@@ -633,9 +633,17 @@ stand and roughly how round they are. In ten worlds with these lamps, five of th
 covered 73% of a lamp's disc at tick 24,000 (the median of 440 lamps) and 14% of the same disc put down at random. What
 emerges is what is inside a body: its parts need both heredity and the push.
 
-All five worlds were still growing at tick 24,000. Seed 216, the only one run further, held 1,418,355 organisms at tick 48,000,
-with new bodies forming and no birth refused, and no family passed 16% on the way. Seed 215 was close to the ceiling of
-1,572,864 at tick 24,000, so a longer run there may meet it.
+All five worlds were still growing at tick 24,000. Two worlds of this preset have been run to tick 48,000, and only one stayed
+healthy:
+
+- Seed 216 held 1,418,355 organisms at tick 48,000, with new bodies forming and no birth refused, and no family passed 16% on
+  the way.
+- Seed 221, from a later test, was healthy for its first 24,000 ticks. It reached the ceiling of 1,572,864 before tick 28,000
+  and stayed there, with births refused to the end. One family grew from 14% of the world at tick 24,000 to 28% at tick 27,000,
+  before any birth was refused, and held 48% to 55% from tick 30,000 on. In the pictures it is a plain haze over much of the
+  world, and fewer bodies show inner structure.
+
+So the preset is tested for 24,000 ticks. Past that, a world can fill up, and from then on the ceiling decides who is born.
 
 The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
 V8 world measured, and one cell held 15,639. The cells with anyone in them are 31% of the world, against 20% for the old

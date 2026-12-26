@@ -689,13 +689,14 @@ These are two pairs in two picked worlds, and one of them tested. Across six oth
 the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on
 leavings, gave no more walls on eight seeds.
 
-Three added rules exist as models of their own, so plain V8 stays what it was. None has been shown to help:
+Three added rules exist as models of their own, so plain V8 stays what it was. Each met `anatomy-lamps-v8` on five new seeds,
+judged by two blind Claude judges, with 23 of 25 pairs needed to pass. None passed:
 
-| Model | What it adds | What is known |
+| Model | What it adds | Result |
 |---|---|---|
-| `field-ecology-v8-pressure` | above a set crowding, organisms are pushed towards emptier cells | no help: 13 of 25 pairs against `anatomy-lamps-v8` on five new seeds, 23 needed, two blind Claude judges |
-| `field-ecology-v8-range` | each organism inherits how far it smells, from 1 to `maximum_range` cells, and pays for the distance | Metal matches the CPU reference; no picture judged yet |
-| `field-ecology-v8-crossfeed` | food feeds an organism less, the more of its own waste it puts into the same kind of energy | Metal matches the CPU reference; no picture judged yet |
+| `field-ecology-v8-pressure` | above a set crowding, organisms are pushed towards emptier cells | 13 of 25 pairs |
+| `field-ecology-v8-range` | each organism inherits how far it smells, from 1 to `maximum_range` cells, and pays for the distance | 16, 13.5 and 17.5 of 25 pairs at three settings |
+| `field-ecology-v8-crossfeed` | food feeds an organism less, the more of its own waste it puts into the same kind of energy | 10 of 25 pairs; 18 of 25 with 1.5 times the light, where three of five worlds hit the population ceiling. The largest family stayed smaller than in plain V8 on all five seeds, in both settings |
 
 The last one goes after a habit of plain V8: in `anatomy-lamps-v8` (seed 216, tick 24,000) 20.5% of all food energy came
 from the kind of energy the eater was putting its own waste into. It needs one option. The other two need a table in a copy

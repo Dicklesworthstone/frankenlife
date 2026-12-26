@@ -1,6 +1,6 @@
 // Render the Version 8 chapter's stills, each by the `flife v8 run` command its record names:
 //
-//   bun scripts/stills-v8.ts --flife ../target/release/flife --work WORK [--only ID,ID] [--publish true]
+//   bun scripts/stills-v8.ts --flife ../target/release/flife --work WORK [--only ID,ID] [--starts DIR] [--publish true]
 //
 // The worlds run one at a time (the large ones hold 10 to 20 GB each, and more for a moment when reopened). Stills of
 // one world at one tick share a run: it saves a checkpoint SETTLE ticks early (or at `saved`), and each view runs those
@@ -38,6 +38,11 @@ type Spec = {
   model?: string;
   /** A family taken out of the world at a tick (`flife v8 knockout`), before it runs on to `ticks`. The caption says so. */
   knockout?: { tick: number; lineage: number };
+  /**
+   * An experiment on organisms written by hand, not a world grown from `preset`, which only gave it its constants: its
+   * saved start, a file in `--starts` known by its SHA-256, runs on to `ticks`. The caption says so.
+   */
+  start?: { file: string; sha256: string; tick: number; grid: number };
   /** The tick its shared world is saved at, when that is earlier than SETTLE ticks before `ticks`. */
   saved?: number;
   zoom?: number;
@@ -150,6 +155,28 @@ const SPECS: Spec[] = [
     knockout: { tick: 12000, lineage: 529404 },
     zoom: 3,
     center: [392, 188],
+  },
+  {
+    id: "v8-wall-rare",
+    group: "control",
+    label: "A thin wall, 1.5% of births mutate",
+    caption: "Two families written by hand under one still lamp, 24,000 ticks after mutation was switched on. 1.5% of births mutate, and the orange family still stands as a thin line round the pink body.",
+    preset: ANATOMY,
+    seed: 216,
+    ticks: 44000,
+    start: { file: "new-rare-start-s10.flv8", sha256: "4fe838ec6f7e311399e66868eb73dba0d692f5239bd9260b8af03f50f1e1b54c", tick: 20000, grid: 256 },
+    zoom: 1.4,
+  },
+  {
+    id: "v8-wall-common",
+    group: "control",
+    label: "The same start, 9% of births mutate",
+    caption: "The same two families from the same saved moment, equally long, with the newest world's 9% of births mutating: the orange family is a wide haze, and its line is gone.",
+    preset: ANATOMY,
+    seed: 216,
+    ticks: 44000,
+    start: { file: "new-base-start-s10.flv8", sha256: "4e0f0758dc8d132cae892ebd79d0d3f2298c20bd29f161aa80b587d22e69ff49", tick: 20000, grid: 256 },
+    zoom: 1.4,
   },
   {
     id: "v8-lamps-wide",
@@ -402,7 +429,9 @@ const stills = SPECS.map((spec) => {
   const args = [...founding, "--ticks", String(spec.ticks), ...view];
   const early = [...founding, "--ticks", String(from)];
   const settle = ["--backend", "metal", "--ticks", String(spec.ticks - from), ...view];
-  const { knockout } = spec;
+  const { knockout, start } = spec;
+  if (start && (knockout || shares || spec.ticks - start.tick < SETTLE)) throw new Error(`${spec.id}: a hand-made start runs alone, for ${SETTLE} ticks or more`);
+  const handmade = start ? ["--backend", "metal", "--ticks", String(spec.ticks - start.tick), ...view] : [];
   if (knockout && (shares || spec.ticks - knockout.tick < SETTLE)) throw new Error(`${spec.id}: a knockout runs alone, for ${SETTLE} ticks or more`);
   const grown = knockout ? [...founding, "--ticks", String(knockout.tick)] : [];
   const cut = knockout ? ["--lineage", String(knockout.lineage)] : [];
@@ -415,7 +444,11 @@ const stills = SPECS.map((spec) => {
   if (!existsSync(report) || !existsSync(png)) {
     console.error(`${spec.id}: flife ${args.join(" ")}${knockout ? ` without family ${knockout.lineage} from tick ${knockout.tick}` : ""}`);
     const last = (printed: string) => printed.trim().split("\n").pop() ?? "";
-    if (knockout) {
+    if (start) {
+      const file = join(resolve(need("starts")), start.file);
+      if (sha256(file) !== start.sha256) throw new Error(`${spec.id}: ${file} is not the start its record names`);
+      writeFileSync(report, last(run(flife, ["v8", "run", file, ...handmade, "--pictures", at])));
+    } else if (knockout) {
       const [saved, without] = [join(at, "saved.flv8"), join(at, "without.flv8")];
       const before = JSON.parse(last(run(flife, [...grown, "--checkpoint", saved]))) as { refused: number };
       run(flife, ["v8", "knockout", saved, ...cut, "--checkpoint", without]);
@@ -454,14 +487,17 @@ const stills = SPECS.map((spec) => {
     preset_revision: presetRevision(spec),
     model: spec.model ?? preset.model,
     seed: spec.seed,
-    grid: preset.world.grid_width,
+    grid: start?.grid ?? preset.world.grid_width,
     tick: counts.tick,
     live: counts.population,
     empty: Number(counts.empty_share.toFixed(4)),
     zoom: spec.zoom ?? 1,
     hardware: "Apple M5 Ultra, Metal",
     ...(flifeSha === setSha ? {} : { flife_sha256: flifeSha }),
-    command: knockout
+    ...(start ? { handmade: { start_sha256: start.sha256, start_tick: start.tick } } : {}),
+    command: start
+      ? `flife v8 run START.flv8 ${quoted(handmade)} --pictures OUT`
+      : knockout
       ? `flife ${quoted(grown)} --checkpoint WORLD.flv8 && flife v8 knockout WORLD.flv8 ${cut.join(" ")} --checkpoint WITHOUT.flv8 && flife v8 run WITHOUT.flv8 ${quoted(rest)} --pictures OUT`
       : shares
         ? `flife ${quoted(early)} --checkpoint WORLD.flv8 && flife v8 run WORLD.flv8 ${quoted(settle)} --pictures OUT`

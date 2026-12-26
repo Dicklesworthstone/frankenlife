@@ -689,6 +689,34 @@ These are two pairs in two picked worlds, and one of them tested. Across six oth
 the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on
 leavings, gave no more walls on eight seeds.
 
+Three added rules exist as models of their own, so plain V8 stays what it was. None has been shown to help:
+
+| Model | What it adds | What is known |
+|---|---|---|
+| `field-ecology-v8-pressure` | above a set crowding, organisms are pushed towards emptier cells | no help: 13 of 25 pairs against `anatomy-lamps-v8` on five new seeds, 23 needed, two blind Claude judges |
+| `field-ecology-v8-range` | each organism inherits how far it smells, from 1 to `maximum_range` cells, and pays for the distance | Metal matches the CPU reference; no picture judged yet |
+| `field-ecology-v8-crossfeed` | food feeds an organism less, the more of its own waste it puts into the same kind of energy | Metal matches the CPU reference; no picture judged yet |
+
+The last one goes after a habit of plain V8: in `anatomy-lamps-v8` (seed 216, tick 24,000) 20.5% of all food energy came
+from the kind of energy the eater was putting its own waste into. It needs one option. The other two need a table in a copy
+of the preset:
+
+```bash
+flife v8 run presets/anatomy-lamps-v8.toml --set 'model="field-ecology-v8-crossfeed"' --backend metal --ticks 24000 \
+  --width 1800 --height 1800 --frame-every 4000 --pictures out/crossfeed
+```
+
+```toml
+model = "field-ecology-v8-range"   # instead of field-ecology-v8
+
+[v8.range]
+maximum_range = 24.0               # cells
+far_strength = 1.0
+range_cost = 2.5e-6                # upkeep per cell of range and tick
+```
+
+`[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
+
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),
 `mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8 chapter there

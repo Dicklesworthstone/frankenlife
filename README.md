@@ -652,9 +652,14 @@ So the preset is tested for 24,000 ticks. Past that, a world can fill up, and fr
 Its best moment comes earlier still. On ten seeds (601 to 610) two blind Claude judges ranked each world at tick 8,000
 against the same world at tick 24,000, by closeness to Price's frames, and the younger one won on 9 of 10, the 9 the test
 asked for. The judges name sharp edges and clean black at tick 8,000, plain glowing balls and haze at 24,000. A young world
-is also an emptier one (16% of the picture is lit, against 25%), so part of the difference may be fullness. To see the preset
-at its sharpest, stop near tick 8,000. What blurs it afterwards is not known yet. It is not a loss of variety within a body
-that shows in the colours: a neighbourhood has as many of them at tick 24,000 as at 8,000.
+is also an emptier one (16% of the picture is lit, against 25%), and much of the difference is that: shown only the
+surroundings of a random organism, two from each world, the judges chose tick 8,000 on 13 and 12 of 20, short of the 15 that
+test asked for. To see the preset at its sharpest, stop near tick 8,000.
+
+Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
+(seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
+energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their
+own instead of mixing. That is one seed and a correlation. What causes it is being tested.
 
 The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
 V8 world measured, and one cell held 15,639. The cells with anyone in them are 31% of the world, against 20% for the old

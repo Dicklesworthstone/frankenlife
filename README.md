@@ -741,7 +741,7 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Four later attempts failed as well. Their code is not in the program. All but the second were compared with
+Five later attempts failed as well. Their code is not in the program. All but the second were compared with
 `anatomy-lamps-v8` on the same seeds by two blind Claude judges:
 
 | Attempt | What it changes | Result |
@@ -749,6 +749,7 @@ Four later attempts failed as well. Their code is not in the program. All but th
 | Slowed spread | an organism slows the energy that passes through its own cell, as a membrane would | better on 3 of 7 seeds, 6 needed |
 | A liked level | a smell attracts up to an inherited level and repels above it | rings in a small world set up by hand, no effect in grown worlds: organisms eat their food down below the level they like |
 | Reversible push | the network may turn an inherited push round, not only weaken it | better on 2 of 4 seeds at half strength and 0 of 4 at full strength, 3 needed |
+| Finer grain | every length twice and every time four times as long, so that a body holds about four times as many organisms | better on 0 of 3 seeds; bodies are twice as wide, but by eye their walls widen with them |
 | Wide search | 25 random recipes, up to 27 of 47 settings changed at once | the three finalists that stayed below the population ceiling were better on 0 of 3 seeds each |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed

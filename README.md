@@ -643,6 +643,10 @@ healthy:
   before any birth was refused, and held 48% to 55% from tick 30,000 on. In the pictures it is a plain haze over much of the
   world, and fewer bodies show inner structure.
 
+Three more seeds (250 to 252) ran to tick 72,000 with the ceiling raised to 2,621,440. No birth was refused, no family held
+more than 13% at the end, and each world ended with 1.66 to 1.94 million organisms, more than the preset's own ceiling would
+have let in. Blind judges ranked every one of them below its own state at tick 24,000.
+
 So the preset is tested for 24,000 ticks. Past that, a world can fill up, and from then on the ceiling decides who is born.
 
 The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
@@ -741,7 +745,7 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Six later attempts failed as well. Their code is not in the program. All but the second were compared with
+Seven later attempts failed as well. Their code is not in the program. All but the second were compared with
 `anatomy-lamps-v8` on the same seeds by two blind Claude judges:
 
 | Attempt | What it changes | Result |
@@ -752,6 +756,7 @@ Six later attempts failed as well. Their code is not in the program. All but the
 | Finer grain | every length twice and every time four times as long, so that a body holds about four times as many organisms | better on 0 of 3 seeds; bodies are twice as wide, but by eye their walls widen with them |
 | Wider lamps | 20 or 11 wider lamps instead of 44, with the same light in all | better on 1 and 0 of 3 seeds, 2 needed; with 11 lamps the bodies are, by eye, about twice as wide and full of fine nets, but some become plain clouds |
 | Wide search | 25 random recipes, up to 27 of 47 settings changed at once | the three finalists that stayed below the population ceiling were better on 0 of 3 seeds each |
+| More time | the same three worlds at ticks 48,000 and 72,000 instead of 24,000, with a ceiling of 2,621,440 | better on 0 of 3 seeds at either age; the worlds stay healthy, but by eye layered bodies give way to plain one-family balls and haze |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),

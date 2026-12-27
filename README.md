@@ -649,6 +649,13 @@ have let in. Blind judges ranked every one of them below its own state at tick 2
 
 So the preset is tested for 24,000 ticks. Past that, a world can fill up, and from then on the ceiling decides who is born.
 
+Its best moment comes earlier still. On ten seeds (601 to 610) two blind Claude judges ranked each world at tick 8,000
+against the same world at tick 24,000, by closeness to Price's frames, and the younger one won on 9 of 10, the 9 the test
+asked for. The judges name sharp edges and clean black at tick 8,000, plain glowing balls and haze at 24,000. A young world
+is also an emptier one (16% of the picture is lit, against 25%), so part of the difference may be fullness. To see the preset
+at its sharpest, stop near tick 8,000. What blurs it afterwards is not known yet. It is not a loss of variety within a body
+that shows in the colours: a neighbourhood has as many of them at tick 24,000 as at 8,000.
+
 The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
 V8 world measured, and one cell held 15,639. The cells with anyone in them are 31% of the world, against 20% for the old
 settings on that seed.
@@ -756,7 +763,7 @@ Seven later attempts failed as well. Their code is not in the program. All but t
 | Finer grain | every length twice and every time four times as long, so that a body holds about four times as many organisms | better on 0 of 3 seeds; bodies are twice as wide, but by eye their walls widen with them |
 | Wider lamps | 20 or 11 wider lamps instead of 44, with the same light in all | better on 1 and 0 of 3 seeds, 2 needed; with 11 lamps the bodies are, by eye, about twice as wide and full of fine nets, but some become plain clouds |
 | Wide search | 25 random recipes, up to 27 of 47 settings changed at once | the three finalists that stayed below the population ceiling were better on 0 of 3 seeds each |
-| More time | the same three worlds at ticks 48,000 and 72,000 instead of 24,000, with a ceiling of 2,621,440 | better on 0 of 3 seeds at either age; the worlds stay healthy, but by eye layered bodies give way to plain one-family balls and haze |
+| More time | the same three worlds at ticks 48,000 and 72,000 instead of 24,000, with a ceiling of 2,621,440 | better on 0 of 3 seeds at either age; the worlds stay healthy, but by eye layered bodies give way to plain balls of one colour and haze |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),

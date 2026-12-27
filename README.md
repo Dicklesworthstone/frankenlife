@@ -659,7 +659,15 @@ test asked for. To see the preset at its sharpest, stop near tick 8,000.
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their
-own instead of mixing. That is one seed and a correlation. What causes it is being tested.
+own instead of mixing. That is one seed and a correlation, and four attempts to cause it in that world failed. The same lamps
+were compared with and without each change, and each judge had to prefer the change on 21 of 31 (16 of 22 for the founders):
+
+| Change | Preferred by the two judges |
+|---|---|
+| 57% more light | 19 and 18 of 31 |
+| organisms eat more where they smell their own waste (a scratch copy of the engine) | 17 and 16 of 31 |
+| organisms made to follow the smell of their own waste, which 72% flee; most fled it again 8,000 ticks later | 17 and 15 of 31 |
+| 1,590 varied organisms sown under each of 22 moved lamps | 12 and 11 of 22 |
 
 The larger counts flatter it. On seed 216 at tick 24,000, 37.5% of the organisms stood ten or more to a cell, the most in any
 V8 world measured, and one cell held 15,639. The cells with anyone in them are 31% of the world, against 20% for the old

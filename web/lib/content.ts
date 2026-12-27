@@ -2983,6 +2983,10 @@ export const v8Limits = [
     body: "Nothing limits how many organisms stand on one grid cell, and a picture draws a pile as one dot. In the newest world on seed 216, 37.5% of them stood ten or more to a cell at tick 24,000, and one cell held 15,639. In the many-part world on seed 207 it was 11%.",
   },
   {
+    title: "The newest world can fill up",
+    body: "It is tested for 24,000 ticks. Two of its worlds ran on to tick 48,000. Seed 216 stayed healthy. Seed 221 reached the population ceiling before tick 28,000, and one family then held about half of it.",
+  },
+  {
     title: "One seed in three failed",
     body: "For the slow world under drifting lamps, a pass mark was written down before three seeds ran for the first time. Seeds 202 and 203 passed. In seed 201 one family spread from tick 24,000 and held 63% of all organisms by tick 40,000, so it failed.",
   },

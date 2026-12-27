@@ -37,7 +37,7 @@ const PANELS: {
       { id: "v8-anatomy-body", text: "Chambers 3×" },
       { id: "v8-anatomy-rim", text: "Rim 6×" },
     ],
-    body: "The newest world. A search at full size moved 21 constants of the many-part world below at once: lamps less than half as wide and nearly five times as bright, faster eating and ageing, children five times nearer their parents, and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents. On five new seeds, two blind Claude judges preferred its picture to the older world's in 24.5 of 25 pairs; no person has judged it. The close-ups are spots picked by eye.",
+    body: "The newest world. A search at full size moved 21 constants of the many-part world below at once: lamps less than half as wide and nearly five times as bright, faster eating and ageing, children five times nearer their parents, and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents. On five new seeds, two blind Claude judges preferred its picture to the older world's in 24.5 of 25 pairs; no person has judged it. Left running to tick 48,000, seed 216 was still growing new bodies, with 1,418,355 organisms alive. The close-ups are spots picked by eye.",
     film: "v8-anatomy",
   },
   {
@@ -62,6 +62,15 @@ const PANELS: {
     ],
     body: "The same settings on a quarter of the area, at one picked seed. A green family fills a broad body. A dark blue family, all from one random newcomer, feeds on what the green gives back and is drawn to it, and the green moves away. Holes open and grow until only thin walls are left between them. With the nine blue organisms alive at tick 12,000 taken out, one large gap opened and no honeycomb formed. With nine random neighbours taken out instead, six times, a honeycomb formed every time.",
     film: "v8-honeycomb",
+  },
+  {
+    title: "What keeps a thin wall standing",
+    label: "Which share of births mutates",
+    views: [
+      { id: "v8-wall-rare", text: "1.5% mutate" },
+      { id: "v8-wall-common", text: "9% mutate" },
+    ],
+    body: "An experiment with two families written by hand. One forms a round body. The other lives on what the body gives back, is drawn to one kind of it and driven off by another, and so settles in a thin ring. Both pictures start from the same saved moment and differ in one number: how many births mutate. At the newest world's 9% the ring blurs away; at 1.5% it lasts. Over three starts, each checked six times, a thin wall with at most small gaps stood at 15 of 18 checks against 8. In worlds grown from random genomes the gain is smaller: at full size, blind Claude judges preferred the rarer mutation on 7 of 10 seeds, short of the 9 we had asked for, so the newest world keeps its 9%.",
   },
   {
     title: "Slow lives, drifting lamps",
@@ -112,14 +121,14 @@ const PANELS: {
   },
 ];
 
-/** Seven panels, each one still at a time: the five slow worlds across the page, then the broad-lamp and the smaller worlds. */
+/** Eight panels, each one still at a time: the slow worlds and the wall experiment across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
-        const lead = at < 5;
+        const lead = at < 6;
         return (
           <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
             <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>
@@ -174,7 +183,8 @@ export function V8Worlds() {
                 <p className="mt-3 text-[15px] leading-relaxed text-slate-300">{panel.body}</p>
                 <p className="mt-3 text-[13.5px] leading-relaxed text-slate-400">{still.caption}</p>
                 <p className="mt-3 font-mono text-[11px] leading-relaxed text-slate-500">
-                  {still.preset} · seed {still.seed} · tick {grouped(still.tick)} · {percent(still.empty)} of cells empty
+                  {still.handmade ? `written by hand · settings of ${still.preset}` : `${still.preset} · seed ${still.seed}`} · tick {grouped(still.tick)} ·{" "}
+                  {percent(still.empty)} of cells empty
                 </p>
                 {panel.film ? (
                   <div className="mt-auto pt-6">

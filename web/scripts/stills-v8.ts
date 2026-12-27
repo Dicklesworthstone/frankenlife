@@ -390,7 +390,7 @@ const PUBLISHED = join(WEB, "lib", "v8-stills.json");
 const only = options.get("only")?.split(",");
 for (const id of only ?? []) if (!SPECS.some((spec) => spec.id === id)) throw new Error(`no still is called ${id}`);
 const wanted = (spec: Spec) => !only || only.includes(spec.id);
-const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ticks, JSON.stringify(spec.knockout ?? "")].join("|");
+const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ticks, JSON.stringify(spec.knockout ?? ""), spec.start?.sha256 ?? ""].join("|");
 const picture = (directory: string, tick: number) => join(directory, `t${String(tick).padStart(7, "0")}.png`);
 const quoted = (args: string[]) => args.map((arg) => (arg.includes('"') ? `'${arg}'` : arg)).join(" ");
 const kept = only
@@ -442,7 +442,7 @@ const stills = SPECS.map((spec) => {
   const report = join(at, "report.json");
   const png = picture(at, spec.ticks);
   if (!existsSync(report) || !existsSync(png)) {
-    console.error(`${spec.id}: flife ${args.join(" ")}${knockout ? ` without family ${knockout.lineage} from tick ${knockout.tick}` : ""}`);
+    console.error(`${spec.id}: flife ${start ? ["v8", "run", start.file, ...handmade].join(" ") : args.join(" ")}${knockout ? ` without family ${knockout.lineage} from tick ${knockout.tick}` : ""}`);
     const last = (printed: string) => printed.trim().split("\n").pop() ?? "";
     if (start) {
       const file = join(resolve(need("starts")), start.file);

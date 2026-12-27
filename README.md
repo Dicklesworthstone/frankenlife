@@ -697,6 +697,21 @@ These are two pairs in two picked worlds, and one of them tested. Across six oth
 the ones being followed, and feeding the lamps' light into 8 kinds of energy instead of 16, to make more families live on
 leavings, gave no more walls on eight seeds.
 
+Mutation takes thin walls down. An experiment with two hand-written families (256 × 256 cells, one lamp standing still, no
+newcomers) shows it. One family forms a round body. The other lives on what the body gives back, is drawn to one kind of it and
+driven off by another, and settles in a ring a cell or two wide. With the preset's `mutating_birth_probability` of 0.092 the
+ring blurs away; with 0.015 it lasts. On three new starts, each checked six times, a thin wall with gaps of at most eight cells
+stood at 15 of 18 checks against 8. This is an experiment on written families, not a wall that evolved.
+
+In worlds grown from random genomes the gain is too small to change the preset. At full size, with the mark set beforehand at 9
+of 10 seeds, two blind Claude judges preferred 0.015 on 7, one was a tie and two went to 0.092 (seeds 601 to 610, all 20 worlds
+healthy). Rarer mutation keeps a wall that stands; it does not make walls form. To try it:
+
+```bash
+flife v8 run presets/anatomy-lamps-v8.toml --seed 601 --set v8.heredity.mutating_birth_probability=0.015 \
+  --backend metal --ticks 24000 --width 1800 --height 1800 --frame-every 4000 --pictures out/rarer
+```
+
 Three added rules exist as models of their own, so plain V8 stays what it was. Each met `anatomy-lamps-v8` on five new seeds,
 judged by two blind Claude judges, with 23 of 25 pairs needed to pass. None passed:
 

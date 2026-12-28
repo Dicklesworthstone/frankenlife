@@ -679,7 +679,7 @@ asked for 5 of 6, so the last two rounds of that part were not run.
 
 Thirty more seeds of the unchanged preset (721 to 750) were searched for bodies, not to test anything. Two blind Claude
 judges each named the best six worlds at tick 8,000. Four were on both lists (728, 746, 723 and 739), and in each of the
-four both had marked the same body. In seed 728 a thin skin of one family closes round a wide body that holds a second walled
+four both had marked the same body. In seed 728 a thin skin runs most of the way round a wide body that holds a second walled
 organ; by tick 12,000 it is gone. Best of 45 seeds, then, picked by Claude:
 
 ```bash

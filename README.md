@@ -677,6 +677,16 @@ whose descendants fill the chambers (`flife v8 knockout`), there were still 7, 1
 in them. That is fewer than in both twin worlds (nothing taken out, 217 others taken out) in 2 of 4 rounds, where the rule
 asked for 5 of 6, so the last two rounds of that part were not run.
 
+Thirty more seeds of the unchanged preset (721 to 750) were searched for bodies, not to test anything. Two blind Claude
+judges each named the best six worlds at tick 8,000. Four were on both lists (728, 746, 723 and 739), and in each of the
+four both had marked the same body. In seed 728 a thin skin of one family closes round a wide body that holds a second walled
+organ; by tick 12,000 it is gone. Best of 45 seeds, then, picked by Claude:
+
+```bash
+flife v8 run presets/anatomy-lamps-v8.toml --seed 728 --backend metal --ticks 8000 --frame-every 1000 \
+  --width 1080 --height 1080 --zoom 5 --center 790,206 --pictures out/skin
+```
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their

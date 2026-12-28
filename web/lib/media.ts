@@ -75,7 +75,7 @@ export type FilmManifest = {
     /**
      * The poster as an AVIF at the film's size, about a fifth of the JPEG's bytes (scripts/media.ts): what a page
      * shows until the film's first frame (components/film.tsx). The JPEG stays, for a browser without AVIF and for
-     * the figures that magnify it.
+     * the figures that magnify it (v8-mosaic's and v8-lamps' are 1600², to leave room in the static-media budget).
      */
     avif?: PosterAvif;
     /**

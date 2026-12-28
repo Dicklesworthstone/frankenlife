@@ -3,6 +3,8 @@
 //   bun scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
 //     --flife ../target/release/flife --work WORK --from 400 --to 3600
 //
+// `--seed 709` runs the preset from another seed; the manifest then names that seed and the hash of the settings with it.
+//
 // `flife v8 run` grows the world to tick `--from` and saves a checkpoint. From there one run draws the whole torus,
 // still, every `--every` ticks (`--zoom 3 --center 392,188` holds one closer view of it instead, named in grid cells);
 // its frames go through a named pipe into one ffmpeg that writes the 2160² film and the
@@ -11,8 +13,9 @@
 // on the command line, so the manifest names the first and last frames by their pictures' SHA-256.
 //
 // These runs follow one another, never side by side: a large world holds 10 to 20 GB.
-// Everything lands in `--work`; `--publish true` also copies the files into media-r2/ and public/media/ and writes
-// lib/films/<id>.json.
+// Everything lands in `--work`, except the saved world (4 to 6 GB) when `--checkpoint` names another place for it: it
+// carries its own checksum, which flife checks when it opens it. `--publish true` also copies the files into media-r2/
+// and public/media/ and writes lib/films/<id>.json.
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -91,7 +94,17 @@ mkdirSync(work, { recursive: true });
 const world = Bun.TOML.parse(readFileSync(join(REPO, config), "utf8")) as Record<string, Record<string, number>>;
 const { world: space, population } = world;
 if (!space || !population) throw new Error(`${config} has no [world] or [population]`);
-const validated = JSON.parse(run(flife, ["validate", config]).trim()) as { config_hash: string; name: string; model: string; seed: number };
+// The settings as run: the preset, or a copy of it in `--work` with the other seed, which only names their hash.
+const seed = options.get("seed");
+let settings = config;
+if (seed !== undefined) {
+  const text = readFileSync(join(REPO, config), "utf8");
+  if (!/^\d+$/.test(seed)) throw new Error("--seed is a whole number");
+  if (text.match(/^seed = \d+$/gm)?.length !== 1) throw new Error(`${config} does not name its seed on one line`);
+  settings = join(work, "config.toml");
+  writeFileSync(settings, text.replace(/^seed = \d+$/m, `seed = ${seed}`));
+}
+const validated = JSON.parse(run(flife, ["validate", settings]).trim()) as { config_hash: string; name: string; model: string; seed: number };
 
 type Count = { tick: number; population: number; refused: number };
 const view = center ? ["--zoom", String(zoom), "--center", center.join(",")] : [];
@@ -100,9 +113,9 @@ const named = (directory: string, tick: number) => join(work, directory, `t${Str
 const picture = (tick: number) => named("pictures", tick);
 
 // 1. Grow the world to the film's first tick once and keep it; the pictures and the film both go on from there.
-const checkpoint = join(work, "from.flv8");
+const checkpoint = resolve(options.get("checkpoint") ?? join(work, "from.flv8"));
 const grown = join(work, "from.json");
-const grow = ["v8", "run", config, "--backend", "metal", "--ticks", String(from)];
+const grow = ["v8", "run", config, ...(seed === undefined ? [] : ["--seed", seed]), "--backend", "metal", "--ticks", String(from)];
 if (!existsSync(grown)) {
   const printed = run(flife, [...grow, ...frame, "--pictures", join(work, "grown"), "--checkpoint", checkpoint]);
   writeFileSync(grown, printed.trim().split("\n").pop() ?? "");

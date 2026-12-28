@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v8-lamps-poster-6f0bf37342b2.jpg",
-    "sha256": "6f0bf37342b2688b6807daca9fe3f902d212337d11e8c5c1a9fd65e1f97ea4d4",
-    "bytes": 2990400,
+    "src": "/media/v8-lamps-poster-7e9651932f56.jpg",
+    "sha256": "7e9651932f56c2757a145e57e1a7d2977336162e4206930cfc6763ea2a41b6e7",
+    "bytes": 1810497,
     "frame": 0,
     "avif": {
       "src": "/media/v8-lamps-poster-f9aca224022d.avif",

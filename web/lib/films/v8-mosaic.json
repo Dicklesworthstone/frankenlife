@@ -64,9 +64,9 @@
     }
   },
   "poster": {
-    "src": "/media/v8-mosaic-poster-13dcc8da996c.jpg",
-    "sha256": "13dcc8da996c71913db4477fd293da3f1843ff063f10865fe4491c8dd8fa9398",
-    "bytes": 3566524,
+    "src": "/media/v8-mosaic-poster-b2f4dc58e20b.jpg",
+    "sha256": "b2f4dc58e20b7f9e8cb6b5f877e55ae11b905189e91711c0da9b23bf706cc2a4",
+    "bytes": 2141317,
     "frame": 0,
     "avif": {
       "src": "/media/v8-mosaic-poster-f9ad67212832.avif",

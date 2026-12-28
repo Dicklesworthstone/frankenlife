@@ -64,7 +64,9 @@ describe("film configurations", () => {
       const config = Bun.TOML.parse(readFileSync(join(REPO, configPath(film) ?? ""), "utf8")) as Toml;
       expect(config.name).toBe(film.world.name);
       expect(config.model).toBe(film.world.model);
-      expect(config.seed).toBe(film.world.seed);
+      // A V8 film may run its preset from another seed, which its command then names.
+      const seed = /^flife v8 run \S+ --seed (\d+) /.exec(film.render.command)?.[1];
+      expect(seed === undefined ? config.seed : Number(seed)).toBe(film.world.seed);
 
       const ceiling = (config.population as Toml).maximum_count as number;
       const named = namedCeiling(note?.line ?? "");

@@ -57,6 +57,28 @@ const COMB = "presets/honeycomb-lamps-v8.toml";
 const ANATOMY = "presets/anatomy-lamps-v8.toml";
 const SPECS: Spec[] = [
   {
+    id: "v8-chambers-body",
+    group: "flagship",
+    label: "Chambers in one body, 5.4×",
+    caption: "Seed 709 at tick 9,600, 5.4 times closer: a yellow family stands in thin walls round chambers of other families, and a pale green crescent lies round the largest. At tick 4,800 this was a plain yellow ball with a few small holes.",
+    preset: ANATOMY,
+    seed: 709,
+    ticks: 9600,
+    zoom: 5.4,
+    center: [712, 155],
+  },
+  {
+    id: "v8-patchwork-body",
+    group: "flagship",
+    label: "Bodies packed together, 4.4×",
+    caption: "Seed 705 at tick 8,000, 4.4 times closer: two purple bodies lie in green walls beside an orange ring, with a red shell below and a violet band at the right.",
+    preset: ANATOMY,
+    seed: 705,
+    ticks: 8000,
+    zoom: 4.4,
+    center: [272, 625],
+  },
+  {
     id: "v8-anatomy-body",
     group: "flagship",
     label: "A body with chambers, 3×",

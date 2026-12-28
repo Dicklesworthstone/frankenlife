@@ -31,6 +31,18 @@ const PANELS: {
   film?: string;
 }[] = [
   {
+    title: "Five bodies from 45 seeds",
+    label: "Which picked body",
+    views: [
+      { id: "v8-skin-body", text: "Skin 5×" },
+      { id: "v8-chambers-body", text: "Chambers 5.4×" },
+      { id: "v8-capsule-body", text: "Capsule 5.4×" },
+      { id: "v8-coats-body", text: "Coats 4.7×" },
+      { id: "v8-patchwork-body", text: "Packed 4.4×" },
+    ],
+    body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges, two to a round, searched 60 worlds grown from 45 seeds, and both judges of a round picked out each of these five bodies. Two others gave them higher marks, on average, than five of the older close-ups below. No person has judged them. They are the best of many: most bodies are plainer, and by tick 12,000 these have thinned out or turned into something else. The chambers of seed 709 are more than one stroke of luck, though: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
+  },
+  {
     title: "Cores, shells and chambers",
     label: "Which picture of the newest world",
     views: [
@@ -121,14 +133,14 @@ const PANELS: {
   },
 ];
 
-/** Eight panels, each one still at a time: the slow worlds and the wall experiment across the page, then the broad-lamp and the smaller worlds. */
+/** Nine panels, each one still at a time: the picked bodies, the slow worlds and the wall experiment across the page, then the broad-lamp and the smaller worlds. */
 export function V8Worlds() {
   const [chosen, setChosen] = useState(PANELS.map((panel) => panel.views[0]?.id ?? ""));
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
       {PANELS.map((panel, at) => {
         const still = byId(chosen[at] ?? "");
-        const lead = at < 6;
+        const lead = at < 7;
         return (
           <Reveal key={panel.title} delay={at * 0.08} className={cn(lead && "lg:col-span-2")}>
             <article className={cn("panel relative flex h-full flex-col overflow-hidden rounded-[1.75rem]", lead && "lg:flex-row")}>

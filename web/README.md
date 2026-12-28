@@ -331,11 +331,12 @@ still and shows the whole torus, or with `--zoom N --center X,Y` one closer view
 
 A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
 world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
-(or at the tick its `saved` names) and runs the rest for every view. It draws the chapter's twenty-seven stills, each
-with the command its record in `lib/v8-stills.json` names. `v8-honeycomb-without` and the two `v8-anatomy` stills were
-drawn later than the rest, by a newer `flife` (their records give its SHA-256). Stills are encoded at ffmpeg's -q:v 5,
-which looks the same at twice their size and keeps the static files under their limit; the records name the nine still
-at -q:v 3. A still encoded again leaves its old file in `public/media`: move that to `media-retired/` too.
+(or at the tick its `saved` names) and runs the rest for every view. It draws the chapter's thirty-four stills, each
+with the command its record in `lib/v8-stills.json` names. Those drawn later than the first set, by a newer `flife`,
+give its SHA-256 in their records. On 2026-12-28 the nine oldest were drawn again with that `flife` and came out byte
+for byte as published, then went from -q:v 3 to ffmpeg's -q:v 5 like all the others, which looks the same at twice their
+size and keeps the static files under their limit. A still encoded again leaves its old file in `public/media`: move
+that to `media-retired/` too.
 
 ```bash
 # From the repository root; WORK outside git. These worlds take 10 to 20 GB of memory, and up to 31 GB for a moment when

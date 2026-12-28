@@ -9,6 +9,121 @@
   "report": "README.md, FieldEcologyV8",
   "stills": [
     {
+      "id": "v8-chambers-body",
+      "group": "flagship",
+      "label": "Chambers in one body, 5.4×",
+      "caption": "Seed 709 at tick 9,600, 5.4 times closer: a yellow family stands in thin walls round purple and green chambers, and a pale green crescent lines the right side of the largest. At tick 4,800 this was a plain yellow ball with a few small holes.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "e01ad5cd4951c814b9fea2fc7e8c39f802753ca2",
+      "model": "field-ecology-v8",
+      "seed": 709,
+      "grid": 1024,
+      "tick": 9600,
+      "live": 888916,
+      "empty": 0.7242,
+      "zoom": 5.4,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --seed 709 --ticks 9600 --width 1440 --height 1440 --zoom 5.4 --center 712,155 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-chambers-body-cf5e2c39ad99.jpg",
+      "sha256": "cf5e2c39ad99728ba261ba45c6a527073e4c655d9269fd76fe04db540ef027e0",
+      "bytes": 1311383
+    },
+    {
+      "id": "v8-patchwork-body",
+      "group": "flagship",
+      "label": "Bodies packed together, 4.4×",
+      "caption": "Seed 705 at tick 8,000, 4.4 times closer: two purple bodies lie in green walls beside an orange ring, with a red shell below and a violet band at the right.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "e01ad5cd4951c814b9fea2fc7e8c39f802753ca2",
+      "model": "field-ecology-v8",
+      "seed": 705,
+      "grid": 1024,
+      "tick": 8000,
+      "live": 662417,
+      "empty": 0.7877,
+      "zoom": 4.4,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --seed 705 --ticks 8000 --width 1440 --height 1440 --zoom 4.4 --center 272,625 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-patchwork-body-b743f9d145fe.jpg",
+      "sha256": "b743f9d145fe5e4270e7852d06c78da1e7aaaa1eff585b029d15ff89b5dd72dc",
+      "bytes": 1226175
+    },
+    {
+      "id": "v8-skin-body",
+      "group": "flagship",
+      "label": "A skin round a body, 5×",
+      "caption": "Seed 728 at tick 8,000, five times closer: a thin magenta skin runs most of the way round a wide, sparse yellow body, and a second magenta line walls in a brighter yellow organ inside it.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "e01ad5cd4951c814b9fea2fc7e8c39f802753ca2",
+      "model": "field-ecology-v8",
+      "seed": 728,
+      "grid": 1024,
+      "tick": 8000,
+      "live": 687369,
+      "empty": 0.767,
+      "zoom": 5,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --seed 728 --ticks 8000 --width 1440 --height 1440 --zoom 5 --center 790,206 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-skin-body-5200c7662fd7.jpg",
+      "sha256": "5200c7662fd73cbbf684cdb73b005d04d36a2a7cf053b787d29ba4fb2ee3c5f1",
+      "bytes": 1029267
+    },
+    {
+      "id": "v8-capsule-body",
+      "group": "flagship",
+      "label": "A capsule with contents, 5.4×",
+      "caption": "Seed 746 at tick 8,000, 5.4 times closer: a red coat, thick below and thin above, closes round a green filling with bright red islands, and a red strand reaches up into the middle.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "e01ad5cd4951c814b9fea2fc7e8c39f802753ca2",
+      "model": "field-ecology-v8",
+      "seed": 746,
+      "grid": 1024,
+      "tick": 8000,
+      "live": 668988,
+      "empty": 0.7804,
+      "zoom": 5.4,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --seed 746 --ticks 8000 --width 1440 --height 1440 --zoom 5.4 --center 784,899 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-capsule-body-d6959237e696.jpg",
+      "sha256": "d6959237e696901a2dfc98641e99113addcd9df247ec283d5ffe6d1c0daeae39",
+      "bytes": 786059
+    },
+    {
+      "id": "v8-coats-body",
+      "group": "flagship",
+      "label": "Coats round a lobed core, 4.7×",
+      "caption": "Seed 723 at tick 8,000, 4.7 times closer: a broad yellow coat and a teal one curve round the left side of a lobed yellow core, which a thin pink line edges above and below.",
+      "preset": "presets/anatomy-lamps-v8.toml",
+      "preset_revision": "e01ad5cd4951c814b9fea2fc7e8c39f802753ca2",
+      "model": "field-ecology-v8",
+      "seed": 723,
+      "grid": 1024,
+      "tick": 8000,
+      "live": 681312,
+      "empty": 0.7559,
+      "zoom": 4.7,
+      "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
+      "command": "flife v8 run presets/anatomy-lamps-v8.toml --backend metal --seed 723 --ticks 8000 --width 1440 --height 1440 --zoom 4.7 --center 571,859 --pictures OUT",
+      "width": 1440,
+      "height": 1440,
+      "src": "/media/v8-coats-body-35699a0173d3.jpg",
+      "sha256": "35699a0173d36131c244e3388aa8fd7c2b72ed3af411c57715a5cc023da35a80",
+      "bytes": 1410061
+    },
+    {
       "id": "v8-anatomy-body",
       "group": "flagship",
       "label": "A body with chambers, 3×",
@@ -467,6 +582,7 @@
       "label": "Tissue world, all of it",
       "caption": "The tissue film's world at tick 3,000: joined bodies of uneven shape, some with cores and holes, and black gaps between them.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8",
       "seed": 55,
       "grid": 1024,
@@ -475,17 +591,13 @@
       "empty": 0.4304,
       "zoom": 1,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-tissue-wide-b497820a32ee.jpg",
-      "sha256": "b497820a32ee092d038f08ddebc0c748cae8f29e16ad2c2ecee8aea98c08f876",
-      "bytes": 2521780,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-tissue-wide-b740f1fd0189.jpg",
+      "sha256": "b740f1fd018902c7dd0b361114d59eb71c23a513ee9d2cc2c399ca6156a71010",
+      "bytes": 1956429
     },
     {
       "id": "v8-tissue-organ",
@@ -493,6 +605,7 @@
       "label": "A body with parts, 5×",
       "caption": "The same world and tick, five times closer: an orange lobe inside a yellow-green body, beside a rimmed inner chamber.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8",
       "seed": 55,
       "grid": 1024,
@@ -501,17 +614,13 @@
       "empty": 0.4304,
       "zoom": 5,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --ticks 3000 --width 1440 --height 1440 --zoom 5 --center 415,262 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-tissue-organ-e44e1fde2d91.jpg",
-      "sha256": "e44e1fde2d91c773cbc2c9e96f8cc494ca850bf60b5faec1baf6a9a6fb71c977",
-      "bytes": 2272571,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-tissue-organ-65479d25ed87.jpg",
+      "sha256": "65479d25ed8700a0cde23419c63e5c5a8e7f6c5c34b522dc949d5769169a1609",
+      "bytes": 1736839
     },
     {
       "id": "v8-tissue-veins",
@@ -519,6 +628,7 @@
       "label": "A net of veins, 5×",
       "caption": "Seed 71 at tick 3,000, five times closer: a pink body stretched into thin veins around open holes.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8",
       "seed": 71,
       "grid": 1024,
@@ -527,17 +637,13 @@
       "empty": 0.4474,
       "zoom": 5,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --seed 71 --ticks 3000 --width 1440 --height 1440 --zoom 5 --center 650,815 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-tissue-veins-8411afda4038.jpg",
-      "sha256": "8411afda40389dc02d1c70a8b5702aa054242ed28295f00b472b43126a341bf7",
-      "bytes": 1591228,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-tissue-veins-d033a54b389e.jpg",
+      "sha256": "d033a54b389e4d8abd3ccc5693e87f47d52b04de5dc09b10a5129bf5965cd693",
+      "bytes": 1191600
     },
     {
       "id": "v8-tissue-scroll",
@@ -545,6 +651,7 @@
       "label": "A scroll, 4×",
       "caption": "Seed 71 at tick 3,000, four times closer: a magenta band curling through a blue body.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8",
       "seed": 71,
       "grid": 1024,
@@ -553,17 +660,13 @@
       "empty": 0.4474,
       "zoom": 4,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --seed 71 --ticks 3000 --width 1440 --height 1440 --zoom 4 --center 470,440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-tissue-scroll-07308d15d80b.jpg",
-      "sha256": "07308d15d80b47e689fa8287ae6e81037a1a9bea35bc4035d424b4bb334091fe",
-      "bytes": 2261217,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-tissue-scroll-13a3d7993cf3.jpg",
+      "sha256": "13a3d7993cf3e4c6b03d34cd92757d81fa92f154f31af0bbaff5c4b2bf4ce330",
+      "bytes": 1676897
     },
     {
       "id": "v8-tissue-cells",
@@ -571,6 +674,7 @@
       "label": "Single organisms, 24×",
       "caption": "Seed 71 at tick 3,000, 24 times closer, on the vein net: each bead is one organism with its own network.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8",
       "seed": 71,
       "grid": 1024,
@@ -579,17 +683,13 @@
       "empty": 0.4474,
       "zoom": 24,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --seed 71 --ticks 3000 --width 1440 --height 1440 --zoom 24 --center 655,822 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-tissue-cells-e64c660898de.jpg",
-      "sha256": "e64c660898ded9d08e5423f36d910085144ae1877b0a6c1eb00dc407a6c36a63",
-      "bytes": 776829,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-tissue-cells-3638e32ceffa.jpg",
+      "sha256": "3638e32ceffa9d5820b324c5e403ab582924991d4c340d78ada8c6c793d3a95a",
+      "bytes": 551935
     },
     {
       "id": "v8-ctrl-no-heredity",
@@ -597,6 +697,7 @@
       "label": "Offspring get random genomes",
       "caption": "The tissue film's world, lamps and seed, but no child inherits anything: a grey dust, thicker under the lamps.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8-fresh-offspring",
       "seed": 55,
       "grid": 1024,
@@ -605,17 +706,13 @@
       "empty": 0.8949,
       "zoom": 1,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --set 'model=\"field-ecology-v8-fresh-offspring\"' --ticks 3000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-ctrl-no-heredity-bedd02089ac2.jpg",
-      "sha256": "bedd02089ac2031776d6f3d606a570a4eb9083873797013b4eb9e6f2ddc14996",
-      "bytes": 1736878,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-ctrl-no-heredity-07a6adb43a4a.jpg",
+      "sha256": "07a6adb43a4ace9197ce5139d613107d42c395803fcd0fcbb91b26e2ea7f8f1d",
+      "bytes": 1255320
     },
     {
       "id": "v8-ctrl-no-push",
@@ -623,6 +720,7 @@
       "label": "Energy cannot push",
       "caption": "The tissue film's world, lamps and seed, but gradients of energy move nobody: small solid lumps, one colour each.",
       "preset": "presets/tissue-lamps-v8.toml",
+      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
       "model": "field-ecology-v8-no-push",
       "seed": 55,
       "grid": 1024,
@@ -631,17 +729,13 @@
       "empty": 0.7302,
       "zoom": 1,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/tissue-lamps-v8.toml --backend metal --set 'model=\"field-ecology-v8-no-push\"' --ticks 3000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-ctrl-no-push-f6884fe74d3d.jpg",
-      "sha256": "f6884fe74d3d175f8872b5e77df01d50e3303de4d3a297fa87e6118cd108f7f6",
-      "bytes": 1811247,
-      "preset_revision": "8379f1b5a989da0b77c3a0badef9eb06c407a19e",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-ctrl-no-push-81f1f5c29900.jpg",
+      "sha256": "81f1f5c29900b1b5beb726239881bb05c91a485be5e04a1e8e9f803f4cea8995",
+      "bytes": 1353688
     },
     {
       "id": "v8-foam",
@@ -649,6 +743,7 @@
       "label": "Even light",
       "caption": "foam-uniform-v8 at tick 4,000: light falls on every cell alike, so no outline comes from a lamp. Large bodies packed edge to edge, a red and blue spiral, and an orange web full of holes.",
       "preset": "presets/foam-uniform-v8.toml",
+      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3",
       "model": "field-ecology-v8",
       "seed": 33,
       "grid": 512,
@@ -657,17 +752,13 @@
       "empty": 0.2218,
       "zoom": 1,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 4000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-foam-fe1091179ba6.jpg",
-      "sha256": "fe1091179ba601dc73aa8464accde4cee95940390b33e39f8eac2bf65ba87baf",
-      "bytes": 2786801,
-      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-foam-7f4c72f4be31.jpg",
+      "sha256": "7f4c72f4be31592bb56c217879035e527d6bc43101bdc9ebb79ee810567cd6b4",
+      "bytes": 2161291
     },
     {
       "id": "v8-bodies",
@@ -675,6 +766,7 @@
       "label": "Drifting patches of light",
       "caption": "bodies-patches-v8 at tick 3,000: small patches of light drift, and mostly separate round bodies live in them, many with a shell, a web or a nucleus and a trail behind.",
       "preset": "presets/bodies-patches-v8.toml",
+      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3",
       "model": "field-ecology-v8",
       "seed": 9775,
       "grid": 512,
@@ -683,17 +775,13 @@
       "empty": 0.7319,
       "zoom": 1,
       "hardware": "Apple M5 Ultra, Metal",
+      "flife_sha256": "036186d9697b4b92319af0b4d571c62311df080a8851523b6e2526dc5342cf7d",
       "command": "flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --width 1440 --height 1440 --pictures OUT",
       "width": 1440,
       "height": 1440,
-      "src": "/media/v8-bodies-8ba742947c28.jpg",
-      "sha256": "8ba742947c28f33f740dbe9096a7b36392dc2766179729a23fbd1570d4889a64",
-      "bytes": 1030321,
-      "preset_revision": "817f2447cd87b07e3c376a354f163215c4aed7c3",
-      "jpeg": [
-        "-q:v",
-        "3"
-      ]
+      "src": "/media/v8-bodies-39f90d148fa9.jpg",
+      "sha256": "39f90d148fa9bcd95178a3ba6de674755ce602b5ef1b8a9c9829af59bfd15742",
+      "bytes": 755393
     }
   ]
 }

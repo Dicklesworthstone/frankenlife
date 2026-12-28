@@ -687,6 +687,16 @@ flife v8 run presets/anatomy-lamps-v8.toml --seed 728 --backend metal --ticks 80
   --width 1080 --height 1080 --zoom 5 --center 790,206 --pictures out/skin
 ```
 
+The fine dust in the black between bodies is made by the preset itself. In seed 709 at tick 4,800, 42% of the organisms out
+there are random newcomers (`spawns_per_tick` adds 19 a tick) and another 49% come from families of fewer than 100. A world
+can do without them: with `--set v8.spawns_per_tick=0` all ten new seeds (751 to 760) reached tick 8,000 with no birth
+refused, every kind after the founders coming from inheritance and mutation, and on two earlier seeds the black held 4.9 and
+4.2 dots per 1,000 cells instead of 33.5 and 32.2. But such worlds are not better. Of ten pairs of whole worlds, one blind
+Claude judge chose the one without newcomers 7 times and the other never, where the rule asked for 8 from each: the first
+paid for the clean black, the second for ragged strands and holes, and saw more of them on the dusty side. Shown only pieces
+of bodies, with the black painted out, they chose it on 12 and 11 of 20. So newcomers leave the bodies about as they are,
+clean black alone brings no one nearer to Fraser's frames, and the preset stays as it is.
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their

@@ -658,13 +658,24 @@ test asked for. To see the preset at its sharpest, stop near tick 8,000.
 
 The seed matters more than any setting tried since. Of 30 worlds at tick 8,000 (seeds 701 to 715, each with the preset and
 with a small random change of it) both judges put the unchanged preset at seed 709 first and at seed 705 second, and both
-picked out the same body in each. In seed 709 a plain yellow body with a few holes at tick 4,000 is, by tick 8,000, a comb of
-thin yellow walls round about a dozen chambers; by tick 12,000 it is coming apart. These are the best two of 30, not typical:
+picked out the same body in each. In seed 709 a plain yellow body with a few holes at tick 4,000 is, by tick 8,000, a comb
+of thin yellow walls round closed chambers (8 counted at tick 9,000); by tick 12,000 it is coming apart. These are the best
+two of 30, not typical:
 
 ```bash
 flife v8 run presets/anatomy-lamps-v8.toml --seed 709 --backend metal --ticks 12000 --frame-every 1000 \
   --width 1080 --height 1080 --zoom 6 --center 715,150 --pictures out/comb
 ```
+
+That body is not one lucky history. The world saved at tick 4,000 was run on to tick 9,000 six more times, each time with
+new random draws for every organism (movement noise, divisions, mutations) and everything else the same. The yellow family,
+which has 1 chamber at tick 4,000, had 8, 4, 8, 6, 10 and 9 by `flife v8 chambers`, against 8 in the original run; the rule
+set beforehand asked for 4 or more in 5 of 6. What stands in the world at tick 4,000 thus decides much of the body, and luck
+how neat it is: some of the six look ragged, the one with 10 chambers among them. Having 4 chambers is no rare thing either:
+3 of the 8 larger families in the original world do. A guess about the cause failed: with the 217 organisms taken out
+whose descendants fill the chambers (`flife v8 knockout`), there were still 7, 1, 4 and 7 chambers, now with other families
+in them. That is fewer than in both twin worlds (nothing taken out, 217 others taken out) in 2 of 4 rounds, where the rule
+asked for 5 of 6, so the last two rounds of that part were not run.
 
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much

@@ -765,7 +765,7 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Seven later attempts failed as well. Their code is not in the program. All but the second were compared with
+Eight later attempts failed as well. Their code is not in the program. All but the second were compared with
 `anatomy-lamps-v8` on the same seeds by two blind Claude judges:
 
 | Attempt | What it changes | Result |
@@ -777,6 +777,7 @@ Seven later attempts failed as well. Their code is not in the program. All but t
 | Wider lamps | 20 or 11 wider lamps instead of 44, with the same light in all | better on 1 and 0 of 3 seeds, 2 needed; with 11 lamps the bodies are, by eye, about twice as wide and full of fine nets, but some become plain clouds |
 | Wide search | 25 random recipes, up to 27 of 47 settings changed at once | the three finalists that stayed below the population ceiling were better on 0 of 3 seeds each |
 | More time | the same three worlds at ticks 48,000 and 72,000 instead of 24,000, with a ceiling of 2,621,440 | better on 0 of 3 seeds at either age; the worlds stay healthy, but by eye layered bodies give way to plain balls of one colour and haze |
+| Faster fading | the kinds of energy fade three times faster and 1.5% of births mutate instead of 9% | better on 2 of 10 seeds, 9 needed; all ten worlds are healthy. The judges split: one saw cleaner, crisper worlds on 9 seeds, the other missed the lace and the large bodies on all 10 |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),

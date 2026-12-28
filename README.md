@@ -656,6 +656,16 @@ is also an emptier one (16% of the picture is lit, against 25%), and much of the
 surroundings of a random organism, two from each world, the judges chose tick 8,000 on 13 and 12 of 20, short of the 15 that
 test asked for. To see the preset at its sharpest, stop near tick 8,000.
 
+The seed matters more than any setting tried since. Of 30 worlds at tick 8,000 (seeds 701 to 715, each with the preset and
+with a small random change of it) both judges put the unchanged preset at seed 709 first and at seed 705 second, and both
+picked out the same body in each. In seed 709 a plain yellow body with a few holes at tick 4,000 is, by tick 8,000, a comb of
+thin yellow walls round about a dozen chambers; by tick 12,000 it is coming apart. These are the best two of 30, not typical:
+
+```bash
+flife v8 run presets/anatomy-lamps-v8.toml --seed 709 --backend metal --ticks 12000 --frame-every 1000 \
+  --width 1080 --height 1080 --zoom 6 --center 715,150 --pictures out/comb
+```
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their
@@ -765,7 +775,7 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Nine later attempts failed as well. Their code is not in the program. All but the second were compared with
+Ten later attempts failed as well. Their code is not in the program. All but the second were compared with
 `anatomy-lamps-v8` on the same seeds by two blind Claude judges:
 
 | Attempt | What it changes | Result |
@@ -779,6 +789,7 @@ Nine later attempts failed as well. Their code is not in the program. All but th
 | More time | the same three worlds at ticks 48,000 and 72,000 instead of 24,000, with a ceiling of 2,621,440 | better on 0 of 3 seeds at either age; the worlds stay healthy, but by eye layered bodies give way to plain balls of one colour and haze |
 | Faster fading | the kinds of energy fade three times faster and 1.5% of births mutate instead of 9% | better on 2 of 10 seeds, 9 needed; all ten worlds are healthy. The judges split: one saw cleaner, crisper worlds on 9 seeds, the other missed the lace and the large bodies on all 10 |
 | Further the same way | all 21 settings that separate this preset from `organs-lamps-v8` moved on by another 30% or 60%, light for upkeep held | better on 1 and 0 of 3 seeds, 3 needed; the preset is about the best point on that line |
+| Small random moves | the same 21 settings each multiplied by a random factor near 1 (25% spread), another draw on each of 15 seeds, tick 8,000 | better on 1 of 15 seeds; the three best draws were to run on new seeds, but the test was stopped here |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),

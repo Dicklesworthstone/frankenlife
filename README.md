@@ -697,6 +697,11 @@ paid for the clean black, the second for ragged strands and holes, and saw more 
 of bodies, with the black painted out, they chose it on 12 and 11 of 20. So newcomers leave the bodies about as they are,
 clean black alone brings no one nearer to Fraser's frames, and the preset stays as it is.
 
+A second test asked only about the best bodies, because a search of those 20 worlds had found most of them where there were no
+newcomers. It failed too, narrowly. Out of 40 new worlds (seeds 761 to 780, with and without newcomers, the dust in the black
+painted out) two blind Claude judges each named the ten with the best bodies: 9 and 7 of them had no newcomers, where the rule
+asked for 8 from each. Both could also tell two sorts of picture apart by the stray dots inside the bodies.
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their

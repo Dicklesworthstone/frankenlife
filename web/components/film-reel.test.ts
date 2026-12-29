@@ -37,6 +37,7 @@ describe("FilmReel version grouping", () => {
     expect(byId.get("v8-organs")).toBe("v8");
     expect(byId.get("v8-anatomy")).toBe("v8");
     expect(byId.get("v8-honeycomb")).toBe("v8");
+    expect(byId.get("v8-whorl")).toBe("v8");
     expect(byId.get("v8-chambers")).toBe("v8");
     expect(byId.get("v8-patchwork")).toBe("v8");
   });

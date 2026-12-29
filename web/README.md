@@ -1,7 +1,7 @@
 # FrankenLife website
 
 The project's page: Next.js 16 as a static export, served by Cloudflare as Workers static assets behind a
-small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty-five films rendered by
+small Worker that streams the films from R2 (`wrangler.jsonc`, `worker.ts`). It shows twenty-six films rendered by
 `flife` from committed worlds, from the v1 confluent world to field-ecology-v8's slow worlds, with a readout of each
 frame's tick and live organisms taken from flife's own records. The Rust workspace does not
 build or read this directory (`.rchignore` keeps it out of remote builds too).
@@ -331,7 +331,7 @@ still and shows the whole torus, or with `--zoom N --center X,Y` one closer view
 
 A checkpoint does not keep the slow average that `flife` draws as each organism's colour, so the colours of a reopened
 world differ slightly for its first few hundred ticks. `scripts/stills-v8.ts` therefore saves a world 400 ticks early
-(or at the tick its `saved` names) and runs the rest for every view. It draws the chapter's thirty-one stills, each
+(or at the tick its `saved` names) and runs the rest for every view. It draws the chapter's twenty-nine stills, each
 with the command its record in `lib/v8-stills.json` names. Those drawn later than the first set, by a newer `flife`,
 give its SHA-256 in their records. On 2026-12-28 the nine oldest were drawn again with that `flife` and came out byte
 for byte as published, then went from -q:v 3 to ffmpeg's -q:v 5 like all the others, which looks the same at twice their
@@ -344,6 +344,9 @@ that to `media-retired/` too.
 bun web/scripts/media-v8.ts --film v8-anatomy --config presets/anatomy-lamps-v8.toml \
   --flife target/release/flife --work WORK-ANATOMY --from 24000 --to 36000 --every 5 --social 32000 --crf 34 \
   --small-crf 28 --poster-q 11 --poster-crf 48    # 166 MB and 74 MB; 17 minutes after 8 to grow the world
+bun web/scripts/media-v8.ts --film v8-whorl --config presets/anatomy-lamps-v8.toml --seed 778 --set v8.spawns_per_tick=0 \
+  --flife target/release/flife --work WORK-WHORL --from 2000 --to 8800 --every 2 --zoom 5 --center 318,10 \
+  --social 6000 --crf 33 --small-crf 30 --poster-q 5    # 238 MB and 109 MB
 bun web/scripts/media-v8.ts --film v8-chambers --config presets/anatomy-lamps-v8.toml --seed 709 \
   --flife target/release/flife --work WORK-CHAMBERS --from 4800 --to 11600 --every 2 --zoom 5.4 --center 712,155 \
   --social 10000 --crf 33 --small-crf 30 --poster-q 5    # 255 MB and 117 MB; 23 minutes

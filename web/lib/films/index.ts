@@ -32,10 +32,12 @@ import v8Mosaic from "./v8-mosaic.json";
 import v8Organs from "./v8-organs.json";
 import v8Patchwork from "./v8-patchwork.json";
 import v8Tissue from "./v8-tissue.json";
+import v8Whorl from "./v8-whorl.json";
 
 // A JSON import types each array as a list, not a pair; scripts/media*.ts write the FilmManifest shape.
 export const FILM_MANIFESTS = [
   v8Anatomy,
+  v8Whorl,
   v8Chambers,
   v8Patchwork,
   v8Organs,

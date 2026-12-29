@@ -74,6 +74,7 @@ describe("zoomView", () => {
 /** The V8 films that hold one close-up: where, and how close. Every other V8 film shows the whole world. */
 const V8_CLOSE_UPS: Record<string, { center: [number, number]; zoom: number }> = {
   "v8-honeycomb": { center: [392, 188], zoom: 3 },
+  "v8-whorl": { center: [318, 10], zoom: 5 },
   "v8-chambers": { center: [712, 155], zoom: 5.4 },
   "v8-patchwork": { center: [272, 625], zoom: 4.4 },
 };

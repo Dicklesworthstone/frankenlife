@@ -3,7 +3,8 @@
 //   bun scripts/media-v8.ts --film v8-tissue --config presets/tissue-lamps-v8.toml \
 //     --flife ../target/release/flife --work WORK --from 400 --to 3600
 //
-// `--seed 709` runs the preset from another seed; the manifest then names that seed and the hash of the settings with it.
+// `--seed 709` runs the preset from another seed, and `--set v8.spawns_per_tick=0` changes one of its settings, as
+// `flife v8 run` does; the manifest then names them and the hash of the settings with them.
 //
 // `flife v8 run` grows the world to tick `--from` and saves a checkpoint. From there one run draws the whole torus,
 // still, every `--every` ticks (`--zoom 3 --center 392,188` holds one closer view of it instead, named in grid cells);
@@ -94,15 +95,22 @@ mkdirSync(work, { recursive: true });
 const world = Bun.TOML.parse(readFileSync(join(REPO, config), "utf8")) as Record<string, Record<string, number>>;
 const { world: space, population } = world;
 if (!space || !population) throw new Error(`${config} has no [world] or [population]`);
-// The settings as run: the preset, or a copy of it in `--work` with the other seed, which only names their hash.
+// The settings as run: the preset, or a copy of it in `--work` with the other seed and setting, which only names their hash.
 const seed = options.get("seed");
+const set = options.get("set");
+if (seed !== undefined && !/^\d+$/.test(seed)) throw new Error("--seed is a whole number");
+if (set !== undefined && !/^[a-z0-9_.]+=[0-9.e-]+$/.test(set)) throw new Error("--set is one setting and its number, such as v8.spawns_per_tick=0");
 let settings = config;
-if (seed !== undefined) {
-  const text = readFileSync(join(REPO, config), "utf8");
-  if (!/^\d+$/.test(seed)) throw new Error("--seed is a whole number");
-  if (text.match(/^seed = \d+$/gm)?.length !== 1) throw new Error(`${config} does not name its seed on one line`);
+if (seed !== undefined || set !== undefined) {
+  let text = readFileSync(join(REPO, config), "utf8");
+  for (const [key, value] of [["seed", seed], [set?.split("=")[0]?.split(".").pop(), set?.split("=")[1]]]) {
+    if (key === undefined || value === undefined) continue;
+    const line = new RegExp(`^${key} = [0-9.e-]+$`, "gm");
+    if (text.match(line)?.length !== 1) throw new Error(`${config} does not name its ${key} on one line`);
+    text = text.replace(line, `${key} = ${value}`);
+  }
   settings = join(work, "config.toml");
-  writeFileSync(settings, text.replace(/^seed = \d+$/m, `seed = ${seed}`));
+  writeFileSync(settings, text);
 }
 const validated = JSON.parse(run(flife, ["validate", settings]).trim()) as { config_hash: string; name: string; model: string; seed: number };
 
@@ -115,7 +123,7 @@ const picture = (tick: number) => named("pictures", tick);
 // 1. Grow the world to the film's first tick once and keep it; the pictures and the film both go on from there.
 const checkpoint = resolve(options.get("checkpoint") ?? join(work, "from.flv8"));
 const grown = join(work, "from.json");
-const grow = ["v8", "run", config, ...(seed === undefined ? [] : ["--seed", seed]), "--backend", "metal", "--ticks", String(from)];
+const grow = ["v8", "run", config, ...(seed === undefined ? [] : ["--seed", seed]), ...(set === undefined ? [] : ["--set", set]), "--backend", "metal", "--ticks", String(from)];
 if (!existsSync(grown)) {
   const printed = run(flife, [...grow, ...frame, "--pictures", join(work, "grown"), "--checkpoint", checkpoint]);
   writeFileSync(grown, printed.trim().split("\n").pop() ?? "");
@@ -215,6 +223,7 @@ const manifest = {
     name: validated.name,
     config_hash: validated.config_hash,
     seed: validated.seed,
+    ...(set === undefined ? {} : { set }),
     founders: population.initial_count,
     grid: [space.grid_width, space.grid_height],
     torus: [space.width, space.height],

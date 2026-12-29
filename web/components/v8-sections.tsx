@@ -31,16 +31,17 @@ const PANELS: {
   film?: string;
 }[] = [
   {
-    title: "Five bodies from 45 seeds",
+    title: "Six bodies from 75 seeds",
     label: "Which picked body",
     views: [
+      { id: "v8-outline-body", text: "Outline 4.7×" },
       { id: "v8-skin-body", text: "Skin 5×" },
       { id: "v8-chambers-body", text: "Chambers 5.4×" },
-      { id: "v8-capsule-body", text: "Capsule 5.4×" },
+      { id: "v8-islands-body", text: "Islands 5×" },
       { id: "v8-coats-body", text: "Coats 4.7×" },
       { id: "v8-patchwork-body", text: "Packed 4.4×" },
     ],
-    body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges, two to a round, searched 60 worlds grown from 45 seeds, and both judges of a round picked out each of these five bodies. Two others gave them higher marks, on average, than five of the older close-ups below. No person has judged them. They are the best of many: most bodies are plainer, and by tick 12,000 these have thinned out or turned into something else. The chambers of seed 709 are more than one stroke of luck, though: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
+    body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges, two to a round, searched 120 worlds grown from 75 seeds, and both judges of a round picked out each of these six bodies. The outline and the islands came last: two more judges each marked them above the average of the bodies already here, and four others fell short. No person has judged any of them. They are the best of many: most bodies are plainer, and the four from the first 45 seeds had thinned out or turned into something else by tick 12,000. The outline and the islands grew in worlds where no random newcomers arrive, which keeps the black clean; in two blind tests such worlds were not reliably better, so the settings keep their newcomers. The chambers of seed 709 are more than one stroke of luck, though: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
   },
   {
     title: "Cores, shells and chambers",
@@ -103,8 +104,7 @@ const PANELS: {
       { id: "v8-mosaic-wide", text: "Whole" },
       { id: "v8-mosaic-holes", text: "Holes 3×" },
       { id: "v8-mosaic-cells", text: "Cells 20×" },
-      { id: "v8-mosaic-net", text: "Another seed" },
-      { id: "v8-mosaic-net-close", text: "Its net 4×" },
+      { id: "v8-mosaic-net-close", text: "Another seed 4×" },
     ],
     body: "Everything an organism spends, eats and gives back runs 16 times slower, while movement keeps its speed, so organisms have time to sort themselves before they starve or divide. Every cell gets the same dim light, so no outline comes from a lamp. The world stays almost empty for 20,000 ticks, then grows bodies with walls and cores, pocketed tissue and fine nets.",
     film: "v8-mosaic",

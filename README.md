@@ -702,6 +702,16 @@ newcomers. It failed too, narrowly. Out of 40 new worlds (seeds 761 to 780, with
 painted out) two blind Claude judges each named the ten with the best bodies: 9 and 7 of them had no newcomers, where the rule
 asked for 8 from each. Both could also tell two sorts of picture apart by the stray dots inside the bodies.
 
+Both searches still found good bodies. Six were drawn as true close-ups and marked blind for walls, layers and kinds of
+body beside those chosen earlier; to join them a body had to be above their average with each of two Claude judges. Two were:
+seed 755, where a thin pale line outlines a violet and blue body, and seed 753, with two islands in a green one. The marks
+are noisy: in a second round seed 755 came first of our bodies with both judges, and seed 753 fell below the average.
+
+```bash
+flife v8 run presets/anatomy-lamps-v8.toml --seed 755 --set v8.spawns_per_tick=0 --backend metal --ticks 8000 \
+  --frame-every 1000 --width 1080 --height 1080 --zoom 4.7 --center 906,215 --pictures out/outline
+```
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their

@@ -12,8 +12,9 @@ export function WatchFilm({ id, label }: { id: string; label: string }) {
       type="button"
       onClick={() => {
         window.dispatchEvent(new CustomEvent(WATCH_EVENT, { detail: id }));
-        const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        document.getElementById("top")?.scrollIntoView({ behavior: still ? "auto" : "smooth" });
+        // A jump: Safari drops a smooth scroll this long when sections above change height under it, and the film, off
+        // screen, then stays paused.
+        document.getElementById("top")?.scrollIntoView({ behavior: "instant" });
       }}
       className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/15 bg-white/[0.03] px-4 text-[14px] font-bold text-white transition-colors hover:border-green-400/50 hover:text-green-300 focus-visible:ring-2 focus-visible:ring-green-400 focus-visible:outline-none"
     >

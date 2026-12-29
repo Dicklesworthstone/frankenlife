@@ -324,6 +324,8 @@ export type V8Still = Omit<V3Still, "group"> & {
   group: "flagship" | "control";
   /** The share of the field's cells with no organism in them. */
   empty: number;
+  /** One setting of `preset` changed for this world, as `flife --set` takes it. */
+  set?: string;
   /** An experiment on organisms written by hand: the saved world its command starts from. `preset` only gave it its constants. */
   handmade?: { start_sha256: string; start_tick: number };
 };

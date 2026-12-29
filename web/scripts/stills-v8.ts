@@ -59,6 +59,18 @@ const COMB = "presets/honeycomb-lamps-v8.toml";
 const ANATOMY = "presets/anatomy-lamps-v8.toml";
 const SPECS: Spec[] = [
   {
+    id: "v8-whorl-body",
+    group: "flagship",
+    label: "A nested whorl, 5×",
+    caption: "Seed 778 without newcomers at tick 6,000, five times closer: a green and magenta core lies in a thick blue crescent, with yellow, magenta and olive coats around it and a red and orange flank on the right. From the flank a thin orange line runs over the top.",
+    preset: ANATOMY,
+    set: "v8.spawns_per_tick=0",
+    seed: 778,
+    ticks: 6000,
+    zoom: 5,
+    center: [318, 10],
+  },
+  {
     id: "v8-outline-body",
     group: "flagship",
     label: "A drawn outline, 4.7×",
@@ -103,17 +115,6 @@ const SPECS: Spec[] = [
     ticks: 8000,
     zoom: 4.4,
     center: [272, 625],
-  },
-  {
-    id: "v8-skin-body",
-    group: "flagship",
-    label: "A skin round a body, 5×",
-    caption: "Seed 728 at tick 8,000, five times closer: a thin magenta skin runs most of the way round a wide, sparse yellow body, and a second magenta line walls in a brighter yellow organ inside it.",
-    preset: ANATOMY,
-    seed: 728,
-    ticks: 8000,
-    zoom: 5,
-    center: [790, 206],
   },
   {
     id: "v8-coats-body",

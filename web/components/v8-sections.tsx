@@ -31,17 +31,17 @@ const PANELS: {
   films?: string[];
 }[] = [
   {
-    title: "Six bodies from 75 seeds",
+    title: "Six bodies from 77 seeds",
     label: "Which picked body",
     views: [
+      { id: "v8-whorl-body", text: "Whorl 5×" },
       { id: "v8-outline-body", text: "Outline 4.7×" },
-      { id: "v8-skin-body", text: "Skin 5×" },
       { id: "v8-chambers-body", text: "Chambers 5.4×" },
       { id: "v8-islands-body", text: "Islands 5×" },
       { id: "v8-coats-body", text: "Coats 4.7×" },
       { id: "v8-patchwork-body", text: "Packed 4.4×" },
     ],
-    body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges, two to a round, searched 120 worlds grown from 75 seeds, and both judges of a round picked out each of these six bodies. The outline and the islands came last: two more judges each marked them above the average of the bodies already here, and four others fell short. No person has judged any of them. They are the best of many: most bodies are plainer, and the four from the first 45 seeds had thinned out or turned into something else by tick 12,000. The outline and the islands grew in worlds where no random newcomers arrive, which keeps the black clean; in two blind tests such worlds were not reliably better, so the settings keep their newcomers. The chambers of seed 709 are more than one stroke of luck, though: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
+    body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges, two to a round, searched 120 worlds grown from 75 seeds, and both judges of a round picked out five of these six bodies. The whorl was found another way: a small program that learned to grade as those judges do went through 308 saved pictures of 96 worlds, 1.3 million places in all. Two new judges marked its best eight blind beside the six bodies shown here before, and only the whorl was above their average with both. It came first with both. No person has judged any of them. They are the best of many: most bodies are plainer, and those from the first 45 seeds had thinned out or turned into something else by tick 12,000. The whorl, the outline and the islands grew in worlds where no random newcomers arrive, which keeps the black clean; in two blind tests such worlds were not reliably better, so the settings keep their newcomers. The chambers of seed 709 are more than one stroke of luck, though: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
     films: ["v8-chambers", "v8-patchwork"],
   },
   {

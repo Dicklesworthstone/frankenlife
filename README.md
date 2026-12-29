@@ -712,6 +712,19 @@ flife v8 run presets/anatomy-lamps-v8.toml --seed 755 --set v8.spawns_per_tick=0
   --frame-every 1000 --width 1080 --height 1080 --zoom 4.7 --center 906,215 --pictures out/outline
 ```
 
+A small program now does the looking. It takes 47 measurements of a place 130 cells wide (how dense the dots are, how pure
+their colours, how thin the crowds) and was fitted to the grades two blind Claude judges had given 96 such places. On worlds it
+had not seen, its grades correlate with the judges' at 0.86. It went through 308 saved pictures of 96 worlds, 4,096 places in
+each. Two new judges gave its 24 best places 7.6 and 5.9 on average, and 12 random places inside bodies 4.3 and 3.2. Eight of
+the 24 were above the average of four bodies on the website with each judge, and were drawn as true close-ups. In the last blind
+round, beside the website's six, one of the eight was above their average with both judges, and came first with both: seed
+778, where a green and magenta core lies in a blue crescent with several coats around it.
+
+```bash
+flife v8 run presets/anatomy-lamps-v8.toml --seed 778 --set v8.spawns_per_tick=0 --backend metal --ticks 6000 \
+  --frame-every 1000 --width 1440 --height 1440 --zoom 5 --center 318,10 --pictures out/whorl
+```
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their

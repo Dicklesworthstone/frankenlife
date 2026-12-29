@@ -821,7 +821,7 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Ten later attempts failed as well. Their code is not in the program. All but the second were compared with
+Eleven later attempts failed as well. Their code is not in the program. All but the second were compared with
 `anatomy-lamps-v8` on the same seeds by two blind Claude judges:
 
 | Attempt | What it changes | Result |
@@ -836,6 +836,7 @@ Ten later attempts failed as well. Their code is not in the program. All but the
 | Faster fading | the kinds of energy fade three times faster and 1.5% of births mutate instead of 9% | better on 2 of 10 seeds, 9 needed; all ten worlds are healthy. The judges split: one saw cleaner, crisper worlds on 9 seeds, the other missed the lace and the large bodies on all 10 |
 | Further the same way | all 21 settings that separate this preset from `organs-lamps-v8` moved on by another 30% or 60%, light for upkeep held | better on 1 and 0 of 3 seeds, 3 needed; the preset is about the best point on that line |
 | Small random moves | the same 21 settings each multiplied by a random factor near 1 (25% spread), another draw on each of 15 seeds, tick 8,000 | better on 1 of 15 seeds; the three best draws were to run on new seeds, but the test was stopped here |
+| Breeding | new worlds founded with the genomes of the eight best bodies found so far, one body's families together under each lamp | no better: 16 windows a kind of world, graded 0 to 10, gave 6.1 and 4.8 (tick 4,000) against 6.2 and 4.8 for plain worlds, where a gain of 1.0 with each judge was needed. Genomes from other bodies of the same worlds did no better either, so a good body is an arrangement that formed once, not a plan its families carry |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
 by two close-ups of the same preset with picked seeds (709, a plain body filling with chambers, and 705, many kinds of body

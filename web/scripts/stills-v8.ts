@@ -36,6 +36,8 @@ type Spec = {
   ticks: number;
   /** A control's registered model, set in place of the preset's. */
   model?: string;
+  /** One setting of the preset changed (`--set`), such as `v8.spawns_per_tick=0`. The record and the page name it. */
+  set?: string;
   /** A family taken out of the world at a tick (`flife v8 knockout`), before it runs on to `ticks`. The caption says so. */
   knockout?: { tick: number; lineage: number };
   /**
@@ -56,6 +58,30 @@ const ORGANS = "presets/organs-lamps-v8.toml";
 const COMB = "presets/honeycomb-lamps-v8.toml";
 const ANATOMY = "presets/anatomy-lamps-v8.toml";
 const SPECS: Spec[] = [
+  {
+    id: "v8-outline-body",
+    group: "flagship",
+    label: "A drawn outline, 4.7×",
+    caption: "Seed 755 without newcomers at tick 8,000, 4.7 times closer: a pale green line, double in places, runs along the right side and the bottom of a violet and blue body. A yellow-green body with small rings joins it on the left, and a blue one lies below.",
+    preset: ANATOMY,
+    set: "v8.spawns_per_tick=0",
+    seed: 755,
+    ticks: 8000,
+    zoom: 4.7,
+    center: [906, 215],
+  },
+  {
+    id: "v8-islands-body",
+    group: "flagship",
+    label: "Islands in a green body, 5×",
+    caption: "Seed 753 without newcomers at tick 8,000, five times closer: two islands lie in a dense green body, each behind a black gap. The upper one is turquoise with a thin purple coat round most of it, the lower one bright green. Below them the body turns yellow-green, with smaller holes.",
+    preset: ANATOMY,
+    set: "v8.spawns_per_tick=0",
+    seed: 753,
+    ticks: 8000,
+    zoom: 5,
+    center: [270, 540],
+  },
   {
     id: "v8-chambers-body",
     group: "flagship",
@@ -445,7 +471,7 @@ const PUBLISHED = join(WEB, "lib", "v8-stills.json");
 const only = options.get("only")?.split(",");
 for (const id of only ?? []) if (!SPECS.some((spec) => spec.id === id)) throw new Error(`no still is called ${id}`);
 const wanted = (spec: Spec) => !only || only.includes(spec.id);
-const world = (spec: Spec) => [spec.preset, spec.model ?? "", spec.seed, spec.ticks, JSON.stringify(spec.knockout ?? ""), spec.start?.sha256 ?? ""].join("|");
+const world = (spec: Spec) => [spec.preset, spec.model ?? "", ...(spec.set ? [spec.set] : []), spec.seed, spec.ticks, JSON.stringify(spec.knockout ?? ""), spec.start?.sha256 ?? ""].join("|");
 const picture = (directory: string, tick: number) => join(directory, `t${String(tick).padStart(7, "0")}.png`);
 const quoted = (args: string[]) => args.map((arg) => (arg.includes('"') ? `'${arg}'` : arg)).join(" ");
 const kept = only
@@ -475,6 +501,7 @@ const stills = SPECS.map((spec) => {
   const founding = ["v8", "run", spec.preset, "--backend", "metal"];
   if (spec.seed !== preset.seed) founding.push("--seed", String(spec.seed));
   if (spec.model) founding.push("--set", `model="${spec.model}"`);
+  if (spec.set) founding.push("--set", spec.set);
   const from = spec.saved ?? spec.ticks - SETTLE;
   if (from > spec.ticks - SETTLE) throw new Error(`${spec.id}: a reopened world runs ${SETTLE} ticks or more before its picture`);
   const shares = spec.saved !== undefined || SPECS.some((other) => other !== spec && wanted(other) && world(other) === world(spec));
@@ -541,6 +568,7 @@ const stills = SPECS.map((spec) => {
     preset: spec.preset,
     preset_revision: presetRevision(spec),
     model: spec.model ?? preset.model,
+    ...(spec.set ? { set: spec.set } : {}),
     seed: spec.seed,
     grid: start?.grid ?? preset.world.grid_width,
     tick: counts.tick,

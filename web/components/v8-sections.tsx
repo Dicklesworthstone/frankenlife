@@ -195,7 +195,7 @@ export function V8Worlds() {
                 <p className="mt-3 text-[15px] leading-relaxed text-slate-300">{panel.body}</p>
                 <p className="mt-3 text-[13.5px] leading-relaxed text-slate-400">{still.caption}</p>
                 <p className="mt-3 font-mono text-[11px] leading-relaxed text-slate-500">
-                  {still.handmade ? `written by hand · settings of ${still.preset}` : `${still.preset} · seed ${still.seed}`} · tick {grouped(still.tick)} ·{" "}
+                  {still.handmade ? `written by hand · settings of ${still.preset}` : `${still.preset}${still.set ? ` with ${still.set}` : ""} · seed ${still.seed}`} · tick {grouped(still.tick)} ·{" "}
                   {percent(still.empty)} of cells empty
                 </p>
                 {panel.film ? (

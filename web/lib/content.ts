@@ -11,10 +11,16 @@ import { filmById } from "@/lib/media";
 // Chapter 1 zooms into the confluent film; its organisms on its first frame, from flife render's record of that frame.
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
-// The six Version 8 films' organisms alive at their first and last frames, from their manifests.
+// The Version 8 films' organisms alive at their first and last frames, from their manifests.
 const v8Anatomy = filmById("v8-anatomy").world;
 const v8AnatomyFirst = v8Anatomy.live[0] ?? 0;
 const v8AnatomyLast = v8Anatomy.live.at(-1) ?? 0;
+const v8Chambers = filmById("v8-chambers").world;
+const v8ChambersFirst = v8Chambers.live[0] ?? 0;
+const v8ChambersLast = v8Chambers.live.at(-1) ?? 0;
+const v8Patchwork = filmById("v8-patchwork").world;
+const v8PatchworkFirst = v8Patchwork.live[0] ?? 0;
+const v8PatchworkLast = v8Patchwork.live.at(-1) ?? 0;
 const v8Comb = filmById("v8-honeycomb").world;
 const v8CombFirst = v8Comb.live[0] ?? 0;
 const v8CombLast = v8Comb.live.at(-1) ?? 0;
@@ -72,13 +78,13 @@ export const filmFacts = {
     },
     {
       value: "Real rules",
-      label: "across twenty-three films",
+      label: "across twenty-five films",
       body: "V8 has no contact forces: organisms meet only through 32 kinds of energy. V7 pairs overdamped Stokes-flow adhesion with cadherin receptor saturation, nematic membrane tension, clonal somatic mitosis, cyclic RPS predation on S³, and 32→16→16 SO(2)-equivariant brains—backed by 100% head-to-head Darwinian tournaments; V6–V3 test continuum, articulated, cadherin & pure-field laws; the v2 films regrow the confluent world from tick 0 with one mechanism on, veins or polarity.",
     },
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V8 never moves the camera: five of its films keep the whole world in view, and the sixth holds one 3× close-up. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V8 never moves the camera: five of its films keep the whole world in view, and three hold one close-up each, at 3×, 4.4× and 5.4×. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -99,6 +105,18 @@ export const filmNotes: Record<
     chip: "v8 · small lamps 1024²",
     title: "V8 slow world under small bright lamps, as bodies open round cores and chambers",
     line: `field-ecology-v8 on 1,024 × 1,024 cells under 44 small bright lamps that drift, ticks ${v8Anatomy.from.tick.toLocaleString("en-US")} to ${v8Anatomy.to.tick.toLocaleString("en-US")}: ${v8AnatomyFirst.toLocaleString("en-US")} organisms at the start and ${v8AnatomyLast.toLocaleString("en-US")} at the end, with no birth refused. The rules are those of the many-part bodies, with 21 constants moved at once by a search at full size. At the lower left a magenta body opens round dark chambers, a green family spreads through it as a sheet full of holes, and by the end only threads of the sheet are left. Near the middle a bright cyan mass opens round two chambers. Seed 216 was chosen: two blind Claude judges ranked it first of five. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
+  "v8-chambers": {
+    tab: "V8 · Chambers grow",
+    chip: "v8 · picked seed, 5.4×",
+    title: "V8 small bright lamps, 5.4 times closer, as a plain body fills with chambers",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells, seen 5.4 times closer, ticks ${v8Chambers.from.tick.toLocaleString("en-US")} to ${v8Chambers.to.tick.toLocaleString("en-US")}: ${v8ChambersFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8ChambersLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the cores-and-shells world; only the seed differs. A plain yellow body opens a few small holes. Purple organisms fill them, and by tick 8,400 the yellow stands in thin walls round purple chambers. Later a green body and a pale green crescent lie inside the outer wall, and at the end the walls are coming apart. Seed 709 was picked: two blind Claude judges ranked it first of 30 worlds, and both named this spot. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
+  "v8-patchwork": {
+    tab: "V8 · Packed bodies",
+    chip: "v8 · picked seed, 4.4×",
+    title: "V8 small bright lamps, 4.4 times closer, as many kinds of body pack together",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells, seen 4.4 times closer, ticks ${v8Patchwork.from.tick.toLocaleString("en-US")} to ${v8Patchwork.to.tick.toLocaleString("en-US")}: ${v8PatchworkFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8PatchworkLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the cores-and-shells world; only the seed differs. A purple body grows inside a green one and splits in two, each part in green walls, with a red shell below. The upper part shrinks away, orange, pink and cream organisms fill the gaps, and by the end pink and cream bands curve round small dark hollows. Seed 705 was picked: two blind Claude judges ranked it second of 30 worlds, and both named this spot. A colour shows which kinds of energy an organism gives back, not its family.`,
   },
   "v8-organs": {
     tab: "V8 · Many-part bodies",
@@ -2976,7 +2994,7 @@ export const v8Limits = [
   },
   {
     title: "The two newest worlds came from searches",
-    body: "Each search drew random sets of constants around the best world so far, and its favourites then met that world on seeds neither had run, ranked by two blind Claude judges. The many-part world won all 16 pairs on seeds 204 to 207. The newest won 24.5 of 25 on seeds 215 to 219, where 23 were needed; two other favourites failed, and so did the winner of an earlier search on small worlds. The films show seeds 207 and 216, the judges' first choices.",
+    body: "Each search drew random sets of constants around the best world so far, and its favourites then met that world on seeds neither had run, ranked by two blind Claude judges. The many-part world won all 16 pairs on seeds 204 to 207. The newest won 24.5 of 25 on seeds 215 to 219, where 23 were needed; two other favourites failed, and so did the winner of an earlier search on small worlds. The films show seeds 207 and 216, the judges' first choices, and, close up, seeds 709 and 705, picked as the best two of 30 worlds.",
   },
   {
     title: "The counts include organisms no picture shows",

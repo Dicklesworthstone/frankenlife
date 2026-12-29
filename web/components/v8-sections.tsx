@@ -27,8 +27,8 @@ const PANELS: {
   views: View[];
   label: string;
   body: string;
-  /** The film of this panel's first world. */
-  film?: string;
+  /** The films of this panel's worlds. */
+  films?: string[];
 }[] = [
   {
     title: "Six bodies from 75 seeds",
@@ -42,6 +42,7 @@ const PANELS: {
       { id: "v8-patchwork-body", text: "Packed 4.4×" },
     ],
     body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges, two to a round, searched 120 worlds grown from 75 seeds, and both judges of a round picked out each of these six bodies. The outline and the islands came last: two more judges each marked them above the average of the bodies already here, and four others fell short. No person has judged any of them. They are the best of many: most bodies are plainer, and the four from the first 45 seeds had thinned out or turned into something else by tick 12,000. The outline and the islands grew in worlds where no random newcomers arrive, which keeps the black clean; in two blind tests such worlds were not reliably better, so the settings keep their newcomers. The chambers of seed 709 are more than one stroke of luck, though: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
+    films: ["v8-chambers", "v8-patchwork"],
   },
   {
     title: "Cores, shells and chambers",
@@ -51,7 +52,7 @@ const PANELS: {
       { id: "v8-anatomy-rim", text: "Rim 6×" },
     ],
     body: "The newest world. A search at full size moved 21 constants of the many-part world below at once: lamps less than half as wide and nearly five times as bright, faster eating and ageing, children five times nearer their parents, and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents. On five new seeds, two blind Claude judges preferred its picture to the older world's in 24.5 of 25 pairs; no person has judged it. Left running to tick 48,000, seed 216 was still growing new bodies, with 1,418,355 organisms alive. The close-ups are spots picked by eye.",
-    film: "v8-anatomy",
+    films: ["v8-anatomy"],
   },
   {
     title: "Bodies with many parts",
@@ -63,7 +64,7 @@ const PANELS: {
       { id: "v8-organs-seed", text: "Another seed" },
     ],
     body: "The world that search started from. Its rules are those of the drifting-lamps world below, with twelve constants that an earlier search moved together: fewer and slower lamps, children nearer their parents, fewer newcomers, and more energy needed to divide. More of its bodies hold parts of different colours side by side. On four new seeds, two blind Claude judges ranked each of its pictures above every one of the older world's; no person has judged it. The close-ups are spots picked by eye.",
-    film: "v8-organs",
+    films: ["v8-organs"],
   },
   {
     title: "Walls made by scavengers",
@@ -74,7 +75,7 @@ const PANELS: {
       { id: "v8-honeycomb-without", text: "Nine taken out" },
     ],
     body: "The same settings on a quarter of the area, at one picked seed. A green family fills a broad body. A dark blue family, all from one random newcomer, feeds on what the green gives back and is drawn to it, and the green moves away. Holes open and grow until only thin walls are left between them. With the nine blue organisms alive at tick 12,000 taken out, one large gap opened and no honeycomb formed. With nine random neighbours taken out instead, six times, a honeycomb formed every time.",
-    film: "v8-honeycomb",
+    films: ["v8-honeycomb"],
   },
   {
     title: "What keeps a thin wall standing",
@@ -89,25 +90,22 @@ const PANELS: {
     title: "Slow lives, drifting lamps",
     label: "Which picture of the world under drifting lamps",
     views: [
-      { id: "v8-lamps-wide", text: "Whole" },
       { id: "v8-lamps-body", text: "Body 4×" },
       { id: "v8-lamps-cells", text: "Cells 20×" },
-      { id: "v8-lamps-seed", text: "Another seed" },
     ],
     body: "This world keeps the slow lives described below and swaps their even light for 96 broad lamps that drift slowly. Different places can then feed different families, and the feeding places move, so the world fills with separate bodies of many colours on black, with walls, layers and cores. The lamps are far wider than any wall. Under the same lamps, on the one seed tried, the world without inheritance grew only faint dust, and the world without the push only tiny clumps.",
-    film: "v8-lamps",
+    films: ["v8-lamps"],
   },
   {
     title: "Slow lives, even light",
     label: "Which picture of the slow worlds",
     views: [
-      { id: "v8-mosaic-wide", text: "Whole" },
       { id: "v8-mosaic-holes", text: "Holes 3×" },
       { id: "v8-mosaic-cells", text: "Cells 20×" },
       { id: "v8-mosaic-net-close", text: "Another seed 4×" },
     ],
     body: "Everything an organism spends, eats and gives back runs 16 times slower, while movement keeps its speed, so organisms have time to sort themselves before they starve or divide. Every cell gets the same dim light, so no outline comes from a lamp. The world stays almost empty for 20,000 ticks, then grows bodies with walls and cores, pocketed tissue and fine nets.",
-    film: "v8-mosaic",
+    films: ["v8-mosaic"],
   },
   {
     title: "Under broad lamps",
@@ -120,7 +118,7 @@ const PANELS: {
       { id: "v8-tissue-cells", text: "Cells 24×" },
     ],
     body: "Lives here run 16 times faster than in the slow world, under 96 wide lamps that never move. Bodies run into one another, join, and open holes and cavities. The close-ups are spots picked by eye, in two seeds, 55 and 71, that first ran after the settings were chosen.",
-    film: "v8-tissue",
+    films: ["v8-tissue"],
   },
   {
     title: "Without lamps, and with small ones",
@@ -198,9 +196,11 @@ export function V8Worlds() {
                   {still.handmade ? `written by hand · settings of ${still.preset}` : `${still.preset}${still.set ? ` with ${still.set}` : ""} · seed ${still.seed}`} · tick {grouped(still.tick)} ·{" "}
                   {percent(still.empty)} of cells empty
                 </p>
-                {panel.film ? (
-                  <div className="mt-auto pt-6">
-                    <WatchFilm id={panel.film} label={`Watch ${filmNotes[panel.film]?.tab ?? "V8"} (4K60)`} />
+                {panel.films ? (
+                  <div className="mt-auto flex flex-wrap gap-2 pt-6">
+                    {panel.films.map((film) => (
+                      <WatchFilm key={film} id={film} label={`Watch ${filmNotes[film]?.tab ?? "V8"} (4K60)`} />
+                    ))}
                   </div>
                 ) : null}
               </div>

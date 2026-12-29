@@ -71,6 +71,13 @@ describe("zoomView", () => {
   });
 });
 
+/** The V8 films that hold one close-up: where, and how close. Every other V8 film shows the whole world. */
+const V8_CLOSE_UPS: Record<string, { center: [number, number]; zoom: number }> = {
+  "v8-honeycomb": { center: [392, 188], zoom: 3 },
+  "v8-chambers": { center: [712, 155], zoom: 5.4 },
+  "v8-patchwork": { center: [272, 625], zoom: 4.4 },
+};
+
 describe("cameraSpans", () => {
   // The 1,601-frame films: a frame every 2 ticks at 60 fps, 35% whole-torus opening, two shots, and the rest (at
   // least 10%; 18% here, as no third shot fits) whole at the close.
@@ -103,11 +110,12 @@ describe("cameraSpans", () => {
     for (const each of films) {
       const { world, video, render } = each;
       const spans = cameraSpans(render.camera?.keys ?? [], world.from.tick, world.to.tick, world.every, video.fps);
-      if (each.id === "v8-honeycomb") {
+      const held = V8_CLOSE_UPS[each.id];
+      if (held) {
         // One close-up held from the first frame to the last (media-v8.ts --zoom, --center).
-        expect(render.camera?.keys).toEqual([{ tick: world.from.tick, center: [392, 188], zoom: 3 }]);
+        expect(render.camera?.keys).toEqual([{ tick: world.from.tick, center: held.center, zoom: held.zoom }]);
         expect(render.zoom?.length).toBe(video.frames);
-        expect(render.zoom?.every((zoom) => zoom === 3)).toBe(true);
+        expect(render.zoom?.every((zoom) => zoom === held.zoom)).toBe(true);
       } else if (each.world.model?.startsWith("field-ecology-v8")) {
         expect(render.camera).toBeNull();
         expect(render.zoom).toBeUndefined();

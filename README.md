@@ -838,7 +838,8 @@ Ten later attempts failed as well. Their code is not in the program. All but the
 | Small random moves | the same 21 settings each multiplied by a random factor near 1 (25% spread), another draw on each of 15 seeds, tick 8,000 | better on 1 of 15 seeds; the three best draws were to run on new seeds, but the test was stopped here |
 
 A film of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000) opens [frankenlife.org](https://frankenlife.org), followed
-by films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),
+by two close-ups of the same preset with picked seeds (709, a plain body filling with chambers, and 705, many kinds of body
+packed together), and films of `organs-lamps-v8` (seed 207), `honeycomb-lamps-v8` (its chambers forming, three times closer),
 `mosaic-lamps-v8` (seed 203), `mosaic-uniform-v8` (seed 107) and `tissue-lamps-v8` (seed 55). The Version 8 chapter there
 shows close-ups and controls.
 `web/scripts/media-v8.ts` makes the films from the presets.

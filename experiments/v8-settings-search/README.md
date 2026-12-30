@@ -39,6 +39,7 @@ neighbouring rounds". That criterion was chosen after seeing the scores and eigh
   One follow-up, its rule published first, doubled the ceiling to 3,145,728. Seeds 3001, 3002 and 3003 reached tick 24,000
   with 2.16, 2.06 and 1.91 million organisms, no birth refused, and no family above 32%; their pictures at tick 8,000 were
   the test's, byte for byte. By eye, plain domes and fog cover more of these worlds at tick 24,000 than at 8,000.
+  With that ceiling the settings are the preset `presets/joined-lamps-v8.toml`.
 
 No person has judged any of these pictures.
 

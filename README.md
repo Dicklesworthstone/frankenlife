@@ -469,8 +469,10 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every
   --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
 flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 run presets/joined-lamps-v8.toml --backend metal --ticks 8000 --width 1800 --height 1800 \
+  --frame-every 500 --pictures out/joined          # the newest world, large joined bodies; 21 GB of memory, about 4 minutes
 flife v8 run presets/anatomy-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
-  --frame-every 4000 --pictures out/anatomy        # the best world so far; 10 GB of memory, about 8 minutes
+  --frame-every 4000 --pictures out/anatomy        # the world it was searched from; 10 GB of memory, about 8 minutes
 flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
   --frame-every 4000 --pictures out/organs         # the settings that one was searched from; about 5 minutes
 flife v8 run presets/honeycomb-lamps-v8.toml --backend metal --ticks 16000 --width 1080 --height 1080 \
@@ -738,8 +740,10 @@ instead before any of the test's seeds was grown.
   small pieces are no better than the preset's.
 - Under the preset's ceiling they do not stay healthy: on seed 3001 the world was full (1,572,864 organisms) by tick 9,000 and
   refused births from then on. With twice the ceiling, seeds 3001 to 3003 reached tick 24,000 with 1.91 to 2.16 million
-  organisms, no birth refused and no family above 32%. By eye they are at their best near tick 8,000; later, plain domes and
-  fog cover more.
+  organisms, no birth refused and no family above 32%. By eye they are at their best before tick 10,000; later, plain domes
+  and fog cover more. With that ceiling they are the preset `joined-lamps-v8`, at seed 3006, which Claude picked from the ten.
+- On seed 3006 at tick 8,000, under the same lamps, the full rules hold 1,232,899 organisms in large bodies. With random genomes
+  for offspring there are 118,991 in thin dust, and without the push 274,309 in scattered specks. Neither grows a body.
 - Ten of the search's best places were drawn as close-ups and marked blind beside the website's six bodies. Three were above
   the six's average with each of two judges, and took the place of the weakest three there.
 

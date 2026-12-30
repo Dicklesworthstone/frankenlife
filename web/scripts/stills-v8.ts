@@ -59,7 +59,17 @@ const COMB = "presets/honeycomb-lamps-v8.toml";
 const ANATOMY = "presets/anatomy-lamps-v8.toml";
 // Single worlds of the measured settings search, each with its complete settings.
 const SEARCH = "experiments/v8-settings-search";
+const JOINED = "presets/joined-lamps-v8.toml";
 const SPECS: Spec[] = [
+  {
+    id: "v8-joined-world",
+    group: "flagship",
+    label: "Bodies grown together",
+    caption: "The whole world of seed 3006 at tick 5,500, 999,699 organisms. Above the middle a gold body with a red core lies in violet and magenta wraps, inside an olive shell. At the lower left a red body clasps a broad green one, and at the top a round body is packed with blue, magenta and orange parts. Bodies cut off at one edge go on at the opposite one.",
+    preset: JOINED,
+    seed: 3006,
+    ticks: 5500,
+  },
   {
     id: "v8-whorl-body",
     group: "flagship",

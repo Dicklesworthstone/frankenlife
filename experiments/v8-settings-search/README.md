@@ -35,7 +35,24 @@ neighbouring rounds". That criterion was chosen after seeing the scores and eigh
 - **Result:** 8 of 10 and 10 of 10. Judge one called five of its pairs close. Both said that neither side matches the target
   closely.
 
+- **Health:** under the preset's ceiling of 1,572,864 seed 3001 was full by tick 9,000 and refused births from then on, so
+  these settings are no preset as they are.
+
 No person has judged any of these pictures.
+
+## What the score got wrong
+
+Two faults showed up afterwards:
+
+- **It paid for crowding.** The best tenth of *all* places grows with the ground a world covers. In most rounds fuller worlds
+  scored higher (rank correlation about 0.5), and the search drove the count toward the ceiling.
+- **It never learned from the worlds it led to.** Two new blind judges, who agreed at 0.93, graded 40 pieces of the search's
+  worlds: the program's favourites of rounds 4 to 15 got 5.7, its favourites of rounds 16 to 31 got 4.1, and random pieces of
+  bodies 4.1. The program had expected 8.2 and 8.3. Fitted again with these grades it foretells pieces it has not seen at
+  0.80 instead of 0.24, and puts the late rounds far below the preset.
+
+By the program fitted again, the best *pieces* of rounds 12 to 15 are no better than the preset's (6.9 and 7.1). What won the
+blind test is the whole picture: larger bodies, joined together.
 
 ## The three worlds kept here
 

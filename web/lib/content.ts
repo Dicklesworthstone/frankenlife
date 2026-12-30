@@ -1528,6 +1528,18 @@ export const presets: {
     body: "Top-down Beer-Lambert canopy shading (0.24) and downward gravity (0.26) on 512²: 113.4k brains evolved 485 gens (14.2M births, 0 refused) into turquoise brain-coral and violet vacuole leviathans plus segmented swimming caterpillars over 63.3% dark abyssal void.",
   },
   {
+    file: "joined-lamps-v8",
+    model: "field-ecology-v8 · slow lives, wide dim lamps",
+    founders: 262144,
+    ceiling: 3145728,
+    grid: 1024,
+    torus: 1024,
+    dt: "1/1",
+    kind: "v8",
+    chosen: "V8 · the newest world",
+    body: "The cores-and-chambers world with 46 constants changed at once by a search: fewer, wider and dimmer lamps, light in 6 kinds of energy, slower movement and fewer newcomers. Large bodies of many kinds grow into one another: 1,232,899 organisms at tick 8,000 on seed 3006. It takes about 21 GB of memory and 4 minutes to reach.",
+  },
+  {
     file: "anatomy-lamps-v8",
     model: "field-ecology-v8 · slow lives, small bright lamps",
     founders: 262144,
@@ -1536,7 +1548,7 @@ export const presets: {
     torus: 1024,
     dt: "1/1",
     kind: "v8",
-    chosen: "V8 · the newest world, on film",
+    chosen: "V8 · cores and chambers, on film",
     body: "The many-part world with 21 constants moved at once by a search at full size: small bright lamps, faster eating and ageing, children nearer their parents and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents: 1,056,312 organisms at tick 24,000 on seed 216. It takes 10 GB of memory and about 8 minutes to reach.",
   },
   {
@@ -2965,7 +2977,7 @@ export const v7Residuals = [
 export const v8Rules = [
   {
     name: "Many kinds of energy",
-    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the filmed worlds, light feeds 16 of them. The other 16 reach the field only through what organisms give back.",
+    body: "The field holds 32 kinds of energy, and each spreads and fades at its own rate. In the filmed worlds, light feeds 16 of them, or only 6 in the newest. The others reach the field only through what organisms give back.",
   },
   {
     name: "An inherited diet",
@@ -2977,16 +2989,17 @@ export const v8Rules = [
   },
   {
     name: "Its own network",
-    body: "104 inputs, 16 recurrent units and 68 outputs decide when it divides and which kinds of energy it gives back. With its diet and pushes that makes 3,192 inherited values. A quarter of births change some of them, or one in eleven in the newest world.",
+    body: "104 inputs, 16 recurrent units and 68 outputs decide when it divides and which kinds of energy it gives back. With its diet and pushes that makes 3,192 inherited values. A quarter of births change some of them, or one in fifteen in the newest world.",
   },
   {
     name: "Leavings and newcomers",
-    body: "Most of what an organism spends returns to the field, 85% to 88% in the filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 19 in the slow worlds and 256 in the fast one under still lamps, and almost all of their lines die out.",
+    body: "Most of what an organism spends returns to the field, 81% to 88% in the filmed worlds, so neighbours live on one another's leavings. Each tick also adds newcomers with random genomes, up to 19 in the slow worlds and 256 in the fast one under still lamps, and almost all of their lines die out.",
   },
 ];
 
-/** The controls on seven of V8's worlds, seed by seed (README "FieldEcologyV8"). */
+/** The controls on eight of V8's worlds, seed by seed (README "FieldEcologyV8"). */
 export const v8Controls = [
+  { world: "Slow lives, wide dim lamps", preset: "joined-lamps-v8", tick: 8000, seeds: [3006], full: ["1,233k"], fresh: ["119k"], noPush: ["274k"] },
   { world: "Slow lives, small bright lamps", preset: "anatomy-lamps-v8", tick: 24000, seeds: [216], full: ["1,056k"], fresh: ["263k"], noPush: ["198k"] },
   { world: "Slow lives, fewer and slower lamps", preset: "organs-lamps-v8", tick: 24000, seeds: [207], full: ["547k"], fresh: ["42k"], noPush: ["85k"] },
   { world: "Slow lives, drifting lamps", preset: "mosaic-lamps-v8", tick: 24000, seeds: [201], full: ["467k"], fresh: ["58k"], noPush: ["84k"] },
@@ -3002,16 +3015,16 @@ export const v8Limits = [
     body: "The constants began as random draws, and Claude chose among the pictures. The slow world's rest on seeds 102, 104, 107, 108 and 110, and its film shows seed 107; seed 112 first ran afterwards and grew the same kinds of body. The broad-lamp world's rest on seeds 22, 33 and 44, and seeds 55 and 71 first ran afterwards. The drifting lamps were picked on seeds 22, 101, 102, 105 and 112. No person has reviewed any of them yet.",
   },
   {
-    title: "The two newest worlds came from searches",
-    body: "Each search drew random sets of constants around the best world so far, and its favourites then met that world on seeds neither had run, ranked by two blind Claude judges. The many-part world won all 16 pairs on seeds 204 to 207. The newest won 24.5 of 25 on seeds 215 to 219, where 23 were needed; two other favourites failed, and so did the winner of an earlier search on small worlds. The films show seeds 207 and 216, the judges' first choices, and, close up, seeds 709 and 705, picked as the best two of 30 worlds, and seed 778, picked from 308 pictures of 96 worlds.",
+    title: "The three newest worlds came from searches",
+    body: "Each search changed the constants of the best world so far, and its favourites then met that world on seeds neither had run, ranked by two blind Claude judges. The many-part world won all 16 pairs on seeds 204 to 207. The cores-and-chambers world won 24.5 of 25 on seeds 215 to 219, where 23 were needed; two other favourites failed, and so did the winner of an earlier search on small worlds. The newest won 8 and 10 of 10 on seeds 3001 to 3010, where 8 from each judge were needed. Its search had gone astray by the end, chasing the taste of the program that scored it, so its last settings count as failed and an earlier round's were tested. Its pictures here show seed 3006, picked by Claude from those ten. The films show seeds 207 and 216, the judges' first choices, and, close up, seeds 709 and 705, picked as the best two of 30 worlds, and seed 778, picked from 308 pictures of 96 worlds.",
   },
   {
     title: "The counts include organisms no picture shows",
-    body: "Nothing limits how many organisms stand on one grid cell, and a picture draws a pile as one dot. In the newest world on seed 216, 37.5% of them stood ten or more to a cell at tick 24,000, and one cell held 15,639. In the many-part world on seed 207 it was 11%.",
+    body: "Nothing limits how many organisms stand on one grid cell, and a picture draws a pile as one dot. In the cores-and-chambers world on seed 216, 37.5% of them stood ten or more to a cell at tick 24,000, and one cell held 15,639. In the newest world on seed 3006 it was 25% at tick 8,000, and in the many-part world on seed 207 11%.",
   },
   {
-    title: "The newest world can fill up",
-    body: "It is tested for 24,000 ticks. Two of its worlds ran on to tick 48,000. Seed 216 stayed healthy. Seed 221 reached the population ceiling before tick 28,000, and one family then held about half of it.",
+    title: "Two worlds can fill up",
+    body: "Both are tested for 24,000 ticks. Of the cores-and-chambers world, two seeds ran on to tick 48,000: seed 216 stayed healthy, and seed 221 reached the population ceiling before tick 28,000, where one family then held about half of it. The newest world was full by tick 9,000 under that same ceiling, so its own is twice as high. Seeds 3001 to 3003 then levelled off near 2 million organisms, with no birth refused, but broad plain domes and fog cover more of them at tick 24,000 than at 8,000.",
   },
   {
     title: "One seed in three failed",
@@ -3023,7 +3036,7 @@ export const v8Limits = [
   },
   {
     title: "Lamps place the bodies",
-    body: "The lamps are an input we choose, not something the world grew. In the four large worlds with lamps, they decide where life can feed and why a body's outer edge fades. With the newest world's lamps, organisms cover 73% of a typical lamp's disc and 14% of the same disc put down at random. The walls, veins and holes are finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
+    body: "The lamps are an input we choose, not something the world grew. In the five large worlds with lamps, they decide where life can feed and why a body's outer edge fades. With the lamps of the cores-and-chambers world, organisms cover 73% of a typical lamp's disc and 14% of the same disc put down at random. The walls, veins and holes are finer than any lamp, and the controls grow none of them under the same lamps. The slow world in even light has no lamps.",
   },
   {
     title: "The honeycomb is one world",

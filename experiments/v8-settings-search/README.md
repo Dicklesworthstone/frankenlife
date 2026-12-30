@@ -35,8 +35,10 @@ neighbouring rounds". That criterion was chosen after seeing the scores and eigh
 - **Result:** 8 of 10 and 10 of 10. Judge one called five of its pairs close. Both said that neither side matches the target
   closely.
 
-- **Health:** under the preset's ceiling of 1,572,864 seed 3001 was full by tick 9,000 and refused births from then on, so
-  these settings are no preset as they are.
+- **Health:** under the preset's ceiling of 1,572,864 seed 3001 was full by tick 9,000 and refused births from then on: failed.
+  One follow-up, its rule published first, doubled the ceiling to 3,145,728. Seeds 3001, 3002 and 3003 reached tick 24,000
+  with 2.16, 2.06 and 1.91 million organisms, no birth refused, and no family above 32%; their pictures at tick 8,000 were
+  the test's, byte for byte. By eye, plain domes and fog cover more of these worlds at tick 24,000 than at 8,000.
 
 No person has judged any of these pictures.
 

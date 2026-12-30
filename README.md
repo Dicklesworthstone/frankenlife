@@ -734,8 +734,12 @@ instead before any of the test's seeds was grown.
 
 - On ten new seeds (3001 to 3010) at tick 8,000 two blind Claude judges preferred round 14's settings to `anatomy-lamps-v8`
   on 8 and 10 of 10, where 8 from each were needed. Both said that neither side matches Price's frames closely.
+- They won as whole pictures, with larger bodies joined together. By a program fitted again with new blind grades, their best
+  small pieces are no better than the preset's.
 - Under the preset's ceiling they do not stay healthy: on seed 3001 the world was full (1,572,864 organisms) by tick 9,000 and
-  refused births from then on.
+  refused births from then on. With twice the ceiling, seeds 3001 to 3003 reached tick 24,000 with 1.91 to 2.16 million
+  organisms, no birth refused and no family above 32%. By eye they are at their best near tick 8,000; later, plain domes and
+  fog cover more.
 - Ten of the search's best places were drawn as close-ups and marked blind beside the website's six bodies. Three were above
   the six's average with each of two judges, and took the place of the weakest three there.
 

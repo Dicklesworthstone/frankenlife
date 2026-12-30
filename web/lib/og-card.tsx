@@ -233,7 +233,7 @@ export async function shareCard(width: number, height: number): Promise<Response
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          {["memory-safe Rust", "bit-exact replay", "no aesthetic fitness"].map((label) => (
+          {["memory-safe Rust", "bit-exact replay", "no scripted shapes"].map((label) => (
             <div
               key={label}
               style={{

@@ -656,11 +656,11 @@ is also an emptier one (16% of the picture is lit, against 25%), and much of the
 surroundings of a random organism, two from each world, the judges chose tick 8,000 on 13 and 12 of 20, short of the 15 that
 test asked for. To see the preset at its sharpest, stop near tick 8,000.
 
-The seed matters more than any setting tried since. Of 30 worlds at tick 8,000 (seeds 701 to 715, each with the preset and
-with a small random change of it) both judges put the unchanged preset at seed 709 first and at seed 705 second, and both
-picked out the same body in each. In seed 709 a plain yellow body with a few holes at tick 4,000 is, by tick 8,000, a comb
-of thin yellow walls round closed chambers (8 counted at tick 9,000); by tick 12,000 it is coming apart. These are the best
-two of 30, not typical:
+The seed matters more than any small change of these settings. Of 30 worlds at tick 8,000 (seeds 701 to 715, each with the
+preset and with a small random change of it) both judges put the unchanged preset at seed 709 first and at seed 705 second,
+and both picked out the same body in each. In seed 709 a plain yellow body with a few holes at tick 4,000 is, by tick 8,000, a
+comb of thin yellow walls round closed chambers (8 counted at tick 9,000); by tick 12,000 it is coming apart. These are the
+best two of 30, not typical:
 
 ```bash
 flife v8 run presets/anatomy-lamps-v8.toml --seed 709 --backend metal --ticks 12000 --frame-every 1000 \
@@ -723,6 +723,29 @@ round, beside the website's six, one of the eight was above their average with b
 ```bash
 flife v8 run presets/anatomy-lamps-v8.toml --seed 778 --set v8.spawns_per_tick=0 --backend metal --ticks 6000 \
   --frame-every 1000 --width 1440 --height 1440 --zoom 5 --center 318,10 --pictures out/whorl
+```
+
+The same program then steered a search over the settings themselves. All 45 free settings moved at once, a little at a time,
+through 32 rounds of 16 worlds to tick 6,000, each round on seeds nobody had used, with the light for upkeep held. Up to round
+15 the worlds got better by the steering score and by a second one that never steered. After that only the first kept rising,
+and the worlds turned to coloured speckle: the search was pleasing its grader. The rule had named the last settings as the
+candidate, and that counts as failed. The settings of round 14, where the lower of the two scores stood highest, were named
+instead before any of the test's seeds was grown.
+
+- On ten new seeds (3001 to 3010) at tick 8,000 two blind Claude judges preferred round 14's settings to `anatomy-lamps-v8`
+  on 8 and 10 of 10, where 8 from each were needed. Both said that neither side matches Price's frames closely.
+- Under the preset's ceiling they do not stay healthy: on seed 3001 the world was full (1,572,864 organisms) by tick 9,000 and
+  refused births from then on.
+- Ten of the search's best places were drawn as close-ups and marked blind beside the website's six bodies. Three were above
+  the six's average with each of two judges, and took the place of the weakest three there.
+
+The largest changes: 32 lamps instead of 44, each 2.6 times wider and a quarter as bright at any one place; light in 6 kinds
+of energy instead of 16; 6 newcomers a tick instead of 19; and a top speed less than half as high, at a thirtieth of the cost.
+`experiments/v8-settings-search` has the procedure, the scores and the settings of the three worlds:
+
+```bash
+flife v8 run experiments/v8-settings-search/plates.toml --backend metal --ticks 4000 --width 1440 --height 1440 \
+  --zoom 4.6 --center 472,792 --pictures out/plates
 ```
 
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world

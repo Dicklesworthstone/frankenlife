@@ -35,6 +35,7 @@ const PANELS: {
     label: "Which picture of the newest world",
     views: [{ id: "v8-joined-world", text: "Whole world" }],
     body: "The newest world, shown whole. A search moved 45 settings of the cores-and-chambers world below together: fewer, wider and dimmer lamps, light in 6 kinds of energy instead of 16, slower movement and fewer newcomers. Large bodies of many kinds grow into one another, some with webs and compartments inside. On ten new seeds, two blind Claude judges preferred its pictures at tick 8,000 to the older world's, one on 8 and one on all 10. They judged whole pictures: its best single pieces are no better, and both said that neither world comes close to the films that inspired the project. It is at its best before tick 10,000; later, broad plain domes and fog cover more of it. Claude picked this seed and moment, and no person has judged them.",
+    films: ["v8-joined"],
   },
   {
     title: "Six bodies, close up",

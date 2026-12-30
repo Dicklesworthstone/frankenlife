@@ -12,6 +12,9 @@ import { filmById } from "@/lib/media";
 const filmAlive = (filmById("confluent").world.live[0] ?? 0).toLocaleString("en-US");
 
 // The Version 8 films' organisms alive at their first and last frames, from their manifests.
+const v8Joined = filmById("v8-joined").world;
+const v8JoinedFirst = v8Joined.live[0] ?? 0;
+const v8JoinedLast = v8Joined.live.at(-1) ?? 0;
 const v8Anatomy = filmById("v8-anatomy").world;
 const v8AnatomyFirst = v8Anatomy.live[0] ?? 0;
 const v8AnatomyLast = v8Anatomy.live.at(-1) ?? 0;
@@ -21,9 +24,6 @@ const v8WhorlLast = v8Whorl.live.at(-1) ?? 0;
 const v8Chambers = filmById("v8-chambers").world;
 const v8ChambersFirst = v8Chambers.live[0] ?? 0;
 const v8ChambersLast = v8Chambers.live.at(-1) ?? 0;
-const v8Patchwork = filmById("v8-patchwork").world;
-const v8PatchworkFirst = v8Patchwork.live[0] ?? 0;
-const v8PatchworkLast = v8Patchwork.live.at(-1) ?? 0;
 const v8Comb = filmById("v8-honeycomb").world;
 const v8CombFirst = v8Comb.live[0] ?? 0;
 const v8CombLast = v8Comb.live.at(-1) ?? 0;
@@ -72,7 +72,7 @@ export const filmFacts = {
     {
       value: `38k – ${million(v8Last)}`,
       label: "independent brains live",
-      body: `V8's newest world goes from ${v8AnatomyFirst.toLocaleString("en-US")} to ${v8AnatomyLast.toLocaleString("en-US")} organisms in its film, the many-part world before it from ${v8OrgansFirst.toLocaleString("en-US")} to ${v8OrgansLast.toLocaleString("en-US")}, the drifting-lamps world from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")}, the slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. Its honeycomb film watches part of a world a quarter that size, with ${v8CombFirst.toLocaleString("en-US")} at the start and ${v8CombLast.toLocaleString("en-US")} at the end. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
+      body: `V8's newest world goes from ${v8JoinedFirst.toLocaleString("en-US")} to ${v8JoinedLast.toLocaleString("en-US")} organisms in its film, the cores-and-shells world before it from ${v8AnatomyFirst.toLocaleString("en-US")} to ${v8AnatomyLast.toLocaleString("en-US")}, the many-part world from ${v8OrgansFirst.toLocaleString("en-US")} to ${v8OrgansLast.toLocaleString("en-US")}, the drifting-lamps world from ${v8DriftFirst.toLocaleString("en-US")} to ${v8DriftLast.toLocaleString("en-US")}, the slow world in even light from ${v8SlowFirst.toLocaleString("en-US")} to ${v8SlowLast.toLocaleString("en-US")} and its broad-lamp world from ${v8First.toLocaleString("en-US")} to ${v8Last.toLocaleString("en-US")}, all on 1,024² cells with no birth refused. Its honeycomb film watches part of a world a quarter that size, with ${v8CombFirst.toLocaleString("en-US")} at the start and ${v8CombLast.toLocaleString("en-US")} at the end. ` +"The three rebuilt V7 3D cellular Particle-NCA films evolve 100,000 ticks (273–485 generations, 0 refused births) at 88k–113k independent brains on 512² cell resolution; V6 runs 39k–50k deformable cells; V5 holds 106k–137k; V4 holds 90k–203k; V3.1 holds 122k–128k; v1/v2 run at their 262,144 ceiling.",
     },
     {
       value: "3D Voronoi · glow",
@@ -87,7 +87,7 @@ export const filmFacts = {
     {
       value: "From the run",
       label: "macro, microscope & wide",
-      body: "V8 never moves the camera: five of its films keep the whole world in view, and four hold one close-up each, at 3×, 4.4×, 5× and 5.4×. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
+      body: "V8 never moves the camera: six of its films keep the whole world in view, and three hold one close-up each, at 3×, 5× and 5.4×. V7 & V6 open directly at 2.8×–3.0× 3D living macro before diving to 10×–18× Voronoi microscopy and pulling back to 1× full ecosystems; V1–V5 open at 1× before easing into close-ups, all tracked from committed epochs.",
     },
   ],
 };
@@ -103,6 +103,12 @@ export const filmNotes: Record<
   string,
   { tab: string; chip: string; title: string; line: string; config?: string; mechanism?: string }
 > = {
+  "v8-joined": {
+    tab: "V8 · Grown together",
+    chip: "v8 · newest world 1024²",
+    title: "V8 slow world under wide dim lamps, as many kinds of body grow into one another",
+    line: `field-ecology-v8 on 1,024 × 1,024 cells under 32 wide, dim lamps that drift, ticks ${v8Joined.from.tick.toLocaleString("en-US")} to ${v8Joined.to.tick.toLocaleString("en-US")}: ${v8JoinedFirst.toLocaleString("en-US")} organisms at the start and ${v8JoinedLast.toLocaleString("en-US")} at the end, with no birth refused. The rules are those of the cores-and-shells world, with 45 settings that a search moved together. A few small bodies float in the black and grow until they touch. Near the middle a gold body with a red core lies among violet and magenta wraps, inside an olive shell; at the lower left a red web closes round a green body. In the second half plain yellow and olive domes and fog cover more of the world. Seed 3006 was picked by Claude from ten on which two blind Claude judges had preferred this world's pictures to the older world's, on 8 and on all 10 of them. No person has judged it. A colour shows which kinds of energy an organism gives back, not its family.`,
+  },
   "v8-anatomy": {
     tab: "V8 · Cores and shells",
     chip: "v8 · small lamps 1024²",
@@ -120,12 +126,6 @@ export const filmNotes: Record<
     chip: "v8 · picked seed, 5.4×",
     title: "V8 small bright lamps, 5.4 times closer, as a plain body fills with chambers",
     line: `field-ecology-v8 on 1,024 × 1,024 cells, seen 5.4 times closer, ticks ${v8Chambers.from.tick.toLocaleString("en-US")} to ${v8Chambers.to.tick.toLocaleString("en-US")}: ${v8ChambersFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8ChambersLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the cores-and-shells world; only the seed differs. A plain yellow body opens a few small holes. Purple organisms fill them, and by tick 8,400 the yellow stands in thin walls round purple chambers. Later a green body and a pale green crescent lie inside the outer wall, and at the end the walls are coming apart. Seed 709 was picked: two blind Claude judges ranked it first of 30 worlds, and both named this spot. A colour shows which kinds of energy an organism gives back, not its family.`,
-  },
-  "v8-patchwork": {
-    tab: "V8 · Packed bodies",
-    chip: "v8 · picked seed, 4.4×",
-    title: "V8 small bright lamps, 4.4 times closer, as many kinds of body pack together",
-    line: `field-ecology-v8 on 1,024 × 1,024 cells, seen 4.4 times closer, ticks ${v8Patchwork.from.tick.toLocaleString("en-US")} to ${v8Patchwork.to.tick.toLocaleString("en-US")}: ${v8PatchworkFirst.toLocaleString("en-US")} organisms in the whole world at the start and ${v8PatchworkLast.toLocaleString("en-US")} at the end, with no birth refused. The settings are those of the cores-and-shells world; only the seed differs. A purple body grows inside a green one and splits in two, each part in green walls, with a red shell below. The upper part shrinks away, orange, pink and cream organisms fill the gaps, and by the end pink and cream bands curve round small dark hollows. Seed 705 was picked: two blind Claude judges ranked it second of 30 worlds, and both named this spot. A colour shows which kinds of energy an organism gives back, not its family.`,
   },
   "v8-organs": {
     tab: "V8 · Many-part bodies",
@@ -1536,7 +1536,7 @@ export const presets: {
     torus: 1024,
     dt: "1/1",
     kind: "v8",
-    chosen: "V8 · the newest world",
+    chosen: "V8 · the newest world, on film",
     body: "The cores-and-chambers world with 46 constants changed at once by a search: fewer, wider and dimmer lamps, light in 6 kinds of energy, slower movement and fewer newcomers. Large bodies of many kinds grow into one another: 1,232,899 organisms at tick 8,000 on seed 3006. It takes about 21 GB of memory and 4 minutes to reach.",
   },
   {
@@ -3016,7 +3016,7 @@ export const v8Limits = [
   },
   {
     title: "The three newest worlds came from searches",
-    body: "Each search changed the constants of the best world so far, and its favourites then met that world on seeds neither had run, ranked by two blind Claude judges. The many-part world won all 16 pairs on seeds 204 to 207. The cores-and-chambers world won 24.5 of 25 on seeds 215 to 219, where 23 were needed; two other favourites failed, and so did the winner of an earlier search on small worlds. The newest won 8 and 10 of 10 on seeds 3001 to 3010, where 8 from each judge were needed. Its search had gone astray by the end, chasing the taste of the program that scored it, so its last settings count as failed and an earlier round's were tested. Its pictures here show seed 3006, picked by Claude from those ten. The films show seeds 207 and 216, the judges' first choices, and, close up, seeds 709 and 705, picked as the best two of 30 worlds, and seed 778, picked from 308 pictures of 96 worlds.",
+    body: "Each search changed the constants of the best world so far, and its favourites then met that world on seeds neither had run, ranked by two blind Claude judges. The many-part world won all 16 pairs on seeds 204 to 207. The cores-and-chambers world won 24.5 of 25 on seeds 215 to 219, where 23 were needed; two other favourites failed, and so did the winner of an earlier search on small worlds. The newest won 8 and 10 of 10 on seeds 3001 to 3010, where 8 from each judge were needed. Its search had gone astray by the end, chasing the taste of the program that scored it, so its last settings count as failed and an earlier round's were tested. Its picture and film here show seed 3006, picked by Claude from those ten. The other films show seeds 207 and 216, the judges' first choices, and, close up, seed 709, picked as the best of 30 worlds, and seed 778, picked from 308 pictures of 96 worlds.",
   },
   {
     title: "The counts include organisms no picture shows",

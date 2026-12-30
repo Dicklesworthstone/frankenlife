@@ -39,7 +39,7 @@ describe("FilmReel version grouping", () => {
     expect(byId.get("v8-honeycomb")).toBe("v8");
     expect(byId.get("v8-whorl")).toBe("v8");
     expect(byId.get("v8-chambers")).toBe("v8");
-    expect(byId.get("v8-patchwork")).toBe("v8");
+    expect(byId.get("v8-joined")).toBe("v8");
   });
 
   test("defines all eight version buckets with V8 leading", () => {

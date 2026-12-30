@@ -31,6 +31,12 @@ const PANELS: {
   films?: string[];
 }[] = [
   {
+    title: "Bodies grown together",
+    label: "Which picture of the newest world",
+    views: [{ id: "v8-joined-world", text: "Whole world" }],
+    body: "The newest world, shown whole. A search moved 45 settings of the cores-and-chambers world below together: fewer, wider and dimmer lamps, light in 6 kinds of energy instead of 16, slower movement and fewer newcomers. Large bodies of many kinds grow into one another, some with webs and compartments inside. On ten new seeds, two blind Claude judges preferred its pictures at tick 8,000 to the older world's, one on 8 and one on all 10. They judged whole pictures: its best single pieces are no better, and both said that neither world comes close to the films that inspired the project. It is at its best before tick 10,000; later, broad plain domes and fog cover more of it. Claude picked this seed and moment, and no person has judged them.",
+  },
+  {
     title: "Six bodies, close up",
     label: "Which picked body",
     views: [
@@ -46,12 +52,12 @@ const PANELS: {
   },
   {
     title: "Cores, shells and chambers",
-    label: "Which picture of the newest world",
+    label: "Which picture of the cores-and-chambers world",
     views: [
       { id: "v8-anatomy-body", text: "Chambers 3×" },
       { id: "v8-anatomy-rim", text: "Rim 6×" },
     ],
-    body: "The newest world. A search at full size moved 21 constants of the many-part world below at once: lamps less than half as wide and nearly five times as bright, faster eating and ageing, children five times nearer their parents, and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents. On five new seeds, two blind Claude judges preferred its picture to the older world's in 24.5 of 25 pairs; no person has judged it. Left running to tick 48,000, seed 216 was still growing new bodies, with 1,418,355 organisms alive. The close-ups are spots picked by eye.",
+    body: "The world the newest one was made from. An earlier search, at full size, moved 21 constants of the many-part world below at once: lamps less than half as wide and nearly five times as bright, faster eating and ageing, children five times nearer their parents, and more newcomers. More of its bodies hold a core in a cavity, shells inside shells and thin crescents. On five new seeds, two blind Claude judges preferred its picture to the older world's in 24.5 of 25 pairs; no person has judged it. Left running to tick 48,000, seed 216 was still growing new bodies, with 1,418,355 organisms alive. The close-ups are spots picked by eye.",
     films: ["v8-anatomy"],
   },
   {
@@ -84,7 +90,7 @@ const PANELS: {
       { id: "v8-wall-rare", text: "1.5% mutate" },
       { id: "v8-wall-common", text: "9% mutate" },
     ],
-    body: "An experiment with two families written by hand. One forms a round body. The other lives on what the body gives back, is drawn to one kind of it and driven off by another, and so settles in a thin ring. Both pictures start from the same saved moment and differ in one number: how many births mutate. At the newest world's 9% the ring blurs away; at 1.5% it lasts. Over three starts, each checked six times, a thin wall with at most small gaps stood at 15 of 18 checks against 8. In worlds grown from random genomes the gain is smaller: at full size, blind Claude judges preferred the rarer mutation on 7 of 10 seeds, short of the 9 we had asked for, so the newest world keeps its 9%.",
+    body: "An experiment with two families written by hand. One forms a round body. The other lives on what the body gives back, is drawn to one kind of it and driven off by another, and so settles in a thin ring. Both pictures start from the same saved moment and differ in one number: how many births mutate. At the 9% of the cores-and-chambers world the ring blurs away; at 1.5% it lasts. Over three starts, each checked six times, a thin wall with at most small gaps stood at 15 of 18 checks against 8. In worlds grown from random genomes the gain is smaller: at full size, blind Claude judges preferred the rarer mutation on 7 of 10 seeds, short of the 9 we had asked for, so that world keeps its 9%.",
   },
   {
     title: "Slow lives, drifting lamps",

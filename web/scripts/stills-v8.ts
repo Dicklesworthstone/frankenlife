@@ -57,6 +57,8 @@ const LAMPS = "presets/mosaic-lamps-v8.toml";
 const ORGANS = "presets/organs-lamps-v8.toml";
 const COMB = "presets/honeycomb-lamps-v8.toml";
 const ANATOMY = "presets/anatomy-lamps-v8.toml";
+// Single worlds of the measured settings search, each with its complete settings.
+const SEARCH = "experiments/v8-settings-search";
 const SPECS: Spec[] = [
   {
     id: "v8-whorl-body",
@@ -83,16 +85,15 @@ const SPECS: Spec[] = [
     center: [906, 215],
   },
   {
-    id: "v8-islands-body",
+    id: "v8-organ-body",
     group: "flagship",
-    label: "Islands in a green body, 5×",
-    caption: "Seed 753 without newcomers at tick 8,000, five times closer: two islands lie in a dense green body, each behind a black gap. The upper one is turquoise with a thin purple coat round most of it, the lower one bright green. Below them the body turns yellow-green, with smaller holes.",
-    preset: ANATOMY,
-    set: "v8.spawns_per_tick=0",
-    seed: 753,
-    ticks: 8000,
-    zoom: 5,
-    center: [270, 540],
+    label: "An organ in its pouch, 4.6×",
+    caption: "A world of the settings search, seed 2180 at tick 6,000, 4.6 times closer: a smooth yellow body lies in a pouch of its own, a dark seam with a thin violet lining. Magenta, light green, brown and red parts are packed below and beside it, and looser coats lie around the whole.",
+    preset: `${SEARCH}/organ.toml`,
+    seed: 2180,
+    ticks: 6000,
+    zoom: 4.6,
+    center: [900, 160],
   },
   {
     id: "v8-chambers-body",
@@ -106,26 +107,26 @@ const SPECS: Spec[] = [
     center: [712, 155],
   },
   {
-    id: "v8-patchwork-body",
+    id: "v8-folds-body",
     group: "flagship",
-    label: "Bodies packed together, 4.4×",
-    caption: "Seed 705 at tick 8,000, 4.4 times closer: two purple bodies lie in green walls beside an orange ring, with a red shell below and a violet band at the right.",
-    preset: ANATOMY,
-    seed: 705,
-    ticks: 8000,
-    zoom: 4.4,
-    center: [272, 625],
+    label: "Folds with a magenta edge, 4.6×",
+    caption: "A world of the settings search, seed 2223 at tick 6,000, 4.6 times closer: a green body with holes, edged by a magenta band, lies above a pink one whose organisms stand in rows. Below, a deep blue slab sprinkled with gold meets a grey-blue one along a thin black seam.",
+    preset: `${SEARCH}/folds.toml`,
+    seed: 2223,
+    ticks: 6000,
+    zoom: 4.6,
+    center: [888, 1016],
   },
   {
-    id: "v8-coats-body",
+    id: "v8-plates-body",
     group: "flagship",
-    label: "Coats round a lobed core, 4.7×",
-    caption: "Seed 723 at tick 8,000, 4.7 times closer: a broad yellow coat and a teal one curve round the left side of a lobed yellow core, which a thin pink line edges above and below.",
-    preset: ANATOMY,
-    seed: 723,
-    ticks: 8000,
-    zoom: 4.7,
-    center: [571, 859],
+    label: "Plates round a chamber, 4.6×",
+    caption: "A world of the settings search, seed 2285 at tick 4,000, 4.6 times closer: a dark blue chamber full of loose threads lies between a teal cup below and a green sheet above. A yellow body full of holes closes the right side, and a red one touches the cup at the left.",
+    preset: `${SEARCH}/plates.toml`,
+    seed: 2285,
+    ticks: 4000,
+    zoom: 4.6,
+    center: [472, 792],
   },
   {
     id: "v8-anatomy-body",

@@ -31,18 +31,18 @@ const PANELS: {
   films?: string[];
 }[] = [
   {
-    title: "Six bodies from 77 seeds",
+    title: "Six bodies, close up",
     label: "Which picked body",
     views: [
+      { id: "v8-plates-body", text: "Plates 4.6×" },
+      { id: "v8-organ-body", text: "Organ 4.6×" },
+      { id: "v8-folds-body", text: "Folds 4.6×" },
       { id: "v8-whorl-body", text: "Whorl 5×" },
-      { id: "v8-outline-body", text: "Outline 4.7×" },
       { id: "v8-chambers-body", text: "Chambers 5.4×" },
-      { id: "v8-islands-body", text: "Islands 5×" },
-      { id: "v8-coats-body", text: "Coats 4.7×" },
-      { id: "v8-patchwork-body", text: "Packed 4.4×" },
+      { id: "v8-outline-body", text: "Outline 4.7×" },
     ],
-    body: "The settings of the newest world, described below, grown from other seeds and seen close up. No later change of settings has passed its test, but some seeds grow far better bodies than others. Blind Claude judges searched 120 worlds from 75 seeds, and both judges of a round picked out five of these six bodies. The whorl was found by a small program that learned to grade as those judges do: it went through 308 saved pictures of 96 worlds, and two new judges marked the whorl first of 20 pictures. No person has judged any of them, and they are the best of many: most bodies are plainer, and those followed from the first 45 seeds had thinned out or turned into something else by tick 12,000. The whorl, the outline and the islands grew without random newcomers, which keeps the black clean; in two blind tests such worlds were not reliably better. The chambers of seed 709 are more than one stroke of luck: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time.",
-    films: ["v8-whorl", "v8-chambers", "v8-patchwork"],
+    body: "The best single bodies so far, each picked from many worlds. The plates, the organ and the folds come from a search that moved 45 settings at once, a little at a time, through 512 worlds. A small program that learned to grade as blind Claude judges do scored each world. Later the search only pleased the program, and its worlds turned to speckle; these three are from before that. Two new judges marked ten of its best places beside the six bodies shown here until then, and these three came out above the average of those six with both. The other three grew from the settings of the cores-and-chambers world below, on seeds picked from dozens. The chambers of seed 709 are more than one stroke of luck: started again from tick 4,000 with new random draws, six times, the same family walled in 4 to 10 chambers each time. No person has judged any of the six, most bodies are plainer, and they are passing arrangements: those followed further had mostly thinned out or turned into something else by tick 12,000.",
+    films: ["v8-whorl", "v8-chambers"],
   },
   {
     title: "Cores, shells and chambers",

@@ -865,8 +865,9 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Thirteen later attempts failed as well. Any new code they needed is not in the program. All but the second were compared
-on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for the last two, with `joined-lamps-v8`:
+Fourteen later attempts failed as well. Any new code they needed is not in the program. All but the second and the last were
+compared on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for travelling lamps and slower life, with
+`joined-lamps-v8`:
 
 | Attempt | What it changes | Result |
 |---|---|---|
@@ -883,6 +884,7 @@ on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for th
 | Breeding | new worlds founded with the genomes of the eight best bodies found so far, one body's families together under each lamp | no better: 16 windows a kind of world, graded 0 to 10, gave 6.1 and 4.8 (tick 4,000) against 6.2 and 4.8 for plain worlds, where a gain of 1.0 with each judge was needed. Genomes from other bodies of the same worlds did no better either, so a good body is an arrangement that formed once, not a plan its families carry |
 | Travelling lamps | the lamps of `joined-lamps-v8` drift five times faster, so that each follows a path about five times its own radius in 8,000 ticks | better on 6 of 10 seeds for one judge and 4 of 10 for the other, 8 needed with each; all worlds are healthy. By eye some bodies grow longer, but no closer to thin walls with clean black between them |
 | Slower life | in `joined-lamps-v8` everything about living (light, eating, upkeep, ageing, fading, newcomers, lamp drift) six times slower, moving and spreading as before, tick 48,000 instead of 8,000 | better on 3 of 5 seeds for one judge and 2 of 5 for the other, 8 of 10 needed with each, so it was stopped there. Both judges see the same trade: larger bodies with layers and clear borders, but broad evenly speckled areas instead of fine bright strands |
+| A second search | all 45 settings moved on from `joined-lamps-v8`, steered by the marks one blind judge gave to 16 whole worlds a round, two models taking turns, tick 6,000 | stopped after 6 rounds and 96 worlds: over the last three the search's settings averaged 5.2 of 10, the unchanged start 6.6 and random moves 4.9 (one world of the search's settings and one of the start a round) |
 
 Drawing the organisms larger did not help either. With discs of radius 0.7 instead of 0.42 grid cells (`cell_radius`, display
 only), the same ten worlds of `joined-lamps-v8` were preferred on 0 of 10 seeds by both judges, and in 4 and 9 of 20

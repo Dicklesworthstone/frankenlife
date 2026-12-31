@@ -57,6 +57,15 @@ Two faults showed up afterwards:
 By the program fitted again, the best *pieces* of rounds 12 to 15 are no better than the preset's (6.9 and 7.1). What won the
 blind test is the whole picture: larger bodies, joined together.
 
+## A second search from here found nothing better
+
+It started from round 14's settings (now the preset `joined-lamps-v8`) and was steered by eye instead of by a program: each
+round one blind Claude judge marked 16 whole worlds at tick 6,000, two models taking turns. Its rule was to stop as failed if
+over rounds 3 to 5 its settings were not marked above the unchanged start. They got 6.5, 4.1 and 4.9, the start 7.5, 6.3 and
+5.9, so it stopped after 96 worlds. Each of those marks is of a single world. One of the two judges marked fuller worlds
+higher in two of its three rounds (rank correlation about 0.7), the other did not; a next search should have both mark every
+round.
+
 ## The three worlds kept here
 
 `plates.toml`, `organ.toml` and `folds.toml` are the complete settings of three single worlds of the search. Their close-ups

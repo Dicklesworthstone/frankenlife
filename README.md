@@ -887,8 +887,9 @@ on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for th
 Drawing the organisms larger did not help either. With discs of radius 0.7 instead of 0.42 grid cells (`cell_radius`, display
 only), the same ten worlds of `joined-lamps-v8` were preferred on 0 of 10 seeds by both judges, and in 4 and 9 of 20
 close-ups. This also shows a limit of all these comparisons: the two sides were the same world, so the judges react to how
-fine and dark a picture is drawn, and not only to its structure. Worlds that differ in crowding differ in that too, and how
-much of the earlier results comes from it has not been measured.
+fine and dark a picture is drawn, and not only to its structure. A liking for dark pictures does not explain why
+`joined-lamps-v8` beat `anatomy-lamps-v8`, because it was the brighter and fuller side on all ten seeds, with about twice
+the lit area. For the same reason that test cannot tell better structure from a fuller picture.
 
 A film of `joined-lamps-v8` (seed 3006, ticks 2,400 to 9,600) opens [frankenlife.org](https://frankenlife.org), followed
 by one of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000), two close-ups of that preset with picked seeds (778,

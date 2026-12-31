@@ -884,6 +884,12 @@ on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for th
 | Travelling lamps | the lamps of `joined-lamps-v8` drift five times faster, so that each follows a path about five times its own radius in 8,000 ticks | better on 6 of 10 seeds for one judge and 4 of 10 for the other, 8 needed with each; all worlds are healthy. By eye some bodies grow longer, but no closer to thin walls with clean black between them |
 | Slower life | in `joined-lamps-v8` everything about living (light, eating, upkeep, ageing, fading, newcomers, lamp drift) six times slower, moving and spreading as before, tick 48,000 instead of 8,000 | better on 3 of 5 seeds for one judge and 2 of 5 for the other, 8 of 10 needed with each, so it was stopped there. Both judges see the same trade: larger bodies with layers and clear borders, but broad evenly speckled areas instead of fine bright strands |
 
+Drawing the organisms larger did not help either. With discs of radius 0.7 instead of 0.42 grid cells (`cell_radius`, display
+only), the same ten worlds of `joined-lamps-v8` were preferred on 0 of 10 seeds by both judges, and in 4 and 9 of 20
+close-ups. This also shows a limit of all these comparisons: the two sides were the same world, so the judges react to how
+fine and dark a picture is drawn, and not only to its structure. Worlds that differ in crowding differ in that too, and how
+much of the earlier results comes from it has not been measured.
+
 A film of `joined-lamps-v8` (seed 3006, ticks 2,400 to 9,600) opens [frankenlife.org](https://frankenlife.org), followed
 by one of `anatomy-lamps-v8` (seed 216, ticks 24,000 to 36,000), two close-ups of that preset with picked seeds (778,
 without newcomers, bodies wrapped round bodies; and 709, a plain body filling with chambers), and films of

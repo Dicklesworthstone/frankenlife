@@ -469,8 +469,10 @@ flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 3000 --every
   --frame-every 1000 --pictures out/v8            # counts as NDJSON, pictures as PNG
 flife v8 run presets/bodies-patches-v8.toml --backend metal --ticks 6000 --frame-every 5 --video out/v8.mp4
 flife v8 run presets/foam-uniform-v8.toml --backend metal --ticks 8000 --frame-every 5 --video out/even.mp4
+flife v8 run presets/lace-lamps-v8.toml --backend metal --ticks 8000 --width 1800 --height 1800 \
+  --frame-every 500 --pictures out/lace            # the newest world, finer strands; 21 GB of memory, about 4 minutes
 flife v8 run presets/joined-lamps-v8.toml --backend metal --ticks 8000 --width 1800 --height 1800 \
-  --frame-every 500 --pictures out/joined          # the newest world, large joined bodies; 21 GB of memory, about 4 minutes
+  --frame-every 500 --pictures out/joined          # the world it was searched from, large joined bodies; the same cost
 flife v8 run presets/anatomy-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
   --frame-every 4000 --pictures out/anatomy        # the world it was searched from; 10 GB of memory, about 8 minutes
 flife v8 run presets/organs-lamps-v8.toml --backend metal --ticks 24000 --width 1800 --height 1800 \
@@ -756,6 +758,28 @@ flife v8 run experiments/v8-settings-search/plates.toml --backend metal --ticks 
   --zoom 4.6 --center 472,792 --pictures out/plates
 ```
 
+A second search moved the settings on from there, steered by blind judges, and failed by its own rule (see the table of
+failed attempts below). The best-marked world of its third round was tested by itself, always at tick 8,000 against
+`joined-lamps-v8` and with the same two blind Claude judges. It is now the preset `lace-lamps-v8`, at seed 5424, which Claude
+picked from the twenty of the second test:
+
+- **First test, ten new seeds (5401 to 5410): failed.** It was preferred on 7 and 8 of 10; 8 from each judge were needed.
+- **Second and last test, twenty new seeds (5411 to 5430): passed.** It was decided on after the first had failed, with its
+  rule published before its first world. Whole worlds: 19 and 18 of 20, with 15 needed from each.
+- **Nothing shows that its bodies are better.** In close-ups where both sides were equally full it was preferred on 14 and 12
+  of 20; 15 from each were needed to say so. Its worlds fill less of the picture on all 30 seeds, and these judges lean to
+  darker pictures, so part of the win may be that. Both judges say that no side reaches the crisp closed walls of Price's frames.
+- **One family can take over.** On seed 5418 one family held 69% of all organisms at tick 8,000; on the other nineteen the
+  largest held at most 27%. Seeds 5411 to 5413 reached tick 24,000 with 1.41, 1.93 and 1.63 million organisms and no birth
+  refused. Their largest families held 42%, 49.6% and 16%, where half was the limit, so this passed narrowly.
+- **Controls, seed 5411 at tick 8,000:** 646,120 organisms under the full rules, 24,688 with random genomes for offspring and
+  72,811 without the push. Neither control grows a body.
+
+45 constants differ from `joined-lamps-v8`, so no single one explains it. The largest changes: 26 lamps instead of 32, each
+almost twice as bright at any one place and drifting 1.9 times as fast; light in 4 kinds of energy instead of 6; the slowest
+kind of energy spreads half as fast; the strongest push is 1.4 times as strong; and network weights mutate half as often. The
+light per unit of upkeep is the same.
+
 Layered bodies and plain balls stand side by side at every age. Two blind Claude judges graded 128 bodies of one world
 (seed 602, at several ages and in several branches) and agreed closely (rank correlation 0.92). High grades went with much
 energy in the field where the organisms stand, and, apart from that, with many families that each keep to a place of their
@@ -880,7 +904,7 @@ life and the found world, with `joined-lamps-v8`:
 | Travelling lamps | the lamps of `joined-lamps-v8` drift five times faster, so that each follows a path about five times its own radius in 8,000 ticks | better on 6 of 10 seeds for one judge and 4 of 10 for the other, 8 needed with each; all worlds are healthy. By eye some bodies grow longer, but no closer to thin walls with clean black between them |
 | Slower life | in `joined-lamps-v8` everything about living (light, eating, upkeep, ageing, fading, newcomers, lamp drift) six times slower, moving and spreading as before, tick 48,000 instead of 8,000 | better on 3 of 5 seeds for one judge and 2 of 5 for the other, 8 of 10 needed with each, so it was stopped there. Both judges see the same trade: larger bodies with layers and clear borders, but broad evenly speckled areas instead of fine bright strands |
 | A second search | all 45 settings moved on from `joined-lamps-v8`, steered by the marks one blind judge gave to 16 whole worlds a round, two models taking turns, tick 6,000 | stopped after 6 rounds and 96 worlds: over the last three the search's settings averaged 5.2 of 10, the unchanged start 6.6 and random moves 4.9 (one world of the search's settings and one of the start a round) |
-| One found world | the 46 settings of the best-marked world of that search's third round, on ten new seeds | better on 7 of 10 seeds for one judge and 8 of 10 for the other, 8 needed with each, so it failed by one pair. Judges liked crisper strands and real black gaps, but its worlds also fill less of the picture on all ten seeds, and these judges lean to darker pictures (see below) |
+| One found world | the 46 settings of the best-marked world of that search's third round, on ten new seeds | better on 7 of 10 seeds for one judge and 8 of 10 for the other, 8 needed with each, so it failed by one pair. Judges liked crisper strands and real black gaps, but its worlds also fill less of the picture on all ten seeds, and these judges lean to darker pictures (see below). A second test on twenty other seeds passed: `lace-lamps-v8`, above |
 
 Drawing the organisms larger did not help either. With discs of radius 0.7 instead of 0.42 grid cells (`cell_radius`, display
 only), the same ten worlds of `joined-lamps-v8` were preferred on 0 of 10 seeds by both judges, and in 4 and 9 of 20

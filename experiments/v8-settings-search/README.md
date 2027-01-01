@@ -57,7 +57,7 @@ Two faults showed up afterwards:
 By the program fitted again, the best *pieces* of rounds 12 to 15 are no better than the preset's (6.9 and 7.1). What won the
 blind test is the whole picture: larger bodies, joined together.
 
-## A second search from here found nothing better
+## A second search failed, and one of its worlds became the next preset
 
 It started from round 14's settings (now the preset `joined-lamps-v8`) and was steered by eye instead of by a program: each
 round one blind Claude judge marked 16 whole worlds at tick 6,000, two models taking turns. Its rule was to stop as failed if
@@ -65,6 +65,13 @@ over rounds 3 to 5 its settings were not marked above the unchanged start. They 
 5.9, so it stopped after 96 worlds. Each of those marks is of a single world. One of the two judges marked fuller worlds
 higher in two of its three rounds (rank correlation about 0.7), the other did not; a next search should have both mark every
 round.
+
+The best-marked world of its third round (seed 4042) was then tested by itself against `joined-lamps-v8`, at tick 8,000, by two
+blind Claude judges. On seeds 5401 to 5410 it failed by one pair: 7 and 8 of 10, with 8 needed from each. A second and last
+test was decided on after that, its rule published before its first world (commit `c1f0443`). On seeds 5411 to 5430 it passed
+with 19 and 18 of 20 whole worlds, 15 needed from each. In equally full close-ups it was preferred on 14 and 12 of 20, too few
+to call its bodies better. Three of the seeds stayed below the health limits to tick 24,000, one of them narrowly: its largest
+family held 49.6%, where half was the limit. The settings are the preset `presets/lace-lamps-v8.toml`.
 
 ## The three worlds kept here
 

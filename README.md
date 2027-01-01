@@ -846,24 +846,19 @@ judged by two blind Claude judges, with 23 of 25 pairs needed to pass. None pass
 | `field-ecology-v8-crossfeed` | food feeds an organism less, the more of its own waste it puts into the same kind of energy | 10 of 25 pairs; 18 of 25 with 1.5 times the light, where three of five worlds hit the population ceiling. The largest family stayed smaller than in plain V8 on all five seeds, in both settings |
 
 The last one goes after a habit of plain V8: in `anatomy-lamps-v8` (seed 216, tick 24,000) 20.5% of all food energy came
-from the kind of energy the eater was putting its own waste into. It needs one option. The other two need a table in a copy
-of the preset:
+from the kind of energy the eater was putting its own waste into. It needs one option. The other two also need their own
+values, which `--set` adds to the preset:
 
 ```bash
 flife v8 run presets/anatomy-lamps-v8.toml --set 'model="field-ecology-v8-crossfeed"' --backend metal --ticks 24000 \
   --width 1800 --height 1800 --frame-every 4000 --pictures out/crossfeed
+flife v8 run presets/anatomy-lamps-v8.toml --set 'model="field-ecology-v8-range"' --set v8.range.maximum_range=24.0 \
+  --set v8.range.far_strength=1.0 --set v8.range.range_cost=2.5e-6 --backend metal --ticks 24000 \
+  --width 1800 --height 1800 --frame-every 4000 --pictures out/range
 ```
 
-```toml
-model = "field-ecology-v8-range"   # instead of field-ecology-v8
-
-[v8.range]
-maximum_range = 24.0               # cells
-far_strength = 1.0
-range_cost = 2.5e-6                # upkeep per cell of range and tick
-```
-
-`[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
+`maximum_range` is in cells, `range_cost` in upkeep per cell of range and tick. `field-ecology-v8-pressure` takes
+`v8.pressure.rest_density` and `v8.pressure.pressure_strength`, 20 and 4 in the test above.
 
 Fifteen later attempts failed as well. Any new code they needed is not in the program. All but the second and the second
 search were compared on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for travelling lamps, slower

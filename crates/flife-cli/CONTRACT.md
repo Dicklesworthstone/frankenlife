@@ -1354,7 +1354,8 @@ journal.
   start, surviving lineages, the largest one's share, the share of empty grid cells, and `piled_share`, the share of
   the organisms that stand ten or more to a grid cell. Nothing in the model limits how many share a cell and a picture
   draws a pile as one dot, so a population with a large `piled_share` looks smaller than it is.
-  `--set SECTION.KEY=VALUE` replaces a preset's value and `--seed` its seed.
+  `--set SECTION.KEY=VALUE` replaces a preset's value and `--seed` its seed. It also fills `[v8.range]` or
+  `[v8.pressure]` where the preset has no such table; every value of the table and the matching `model` must be given.
 - Metal is the default backend. `--backend cpu` runs the reference on the same bits and adds `worst_residual`, the
   largest energy residual of any tick as a share of the energy held; Metal does not measure it.
 - `--pictures` and `--video` draw between ticks and never change the world. `--checkpoint` seals it.

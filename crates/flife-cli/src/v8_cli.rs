@@ -233,6 +233,27 @@ fn crowding(cells: &[V8Cell], [width, height]: [usize; 2]) -> [f64; 2] {
     ]
 }
 
+/// The table of the added rule that `key` sets, opened if the preset has none,
+/// and the value's name in it. Plain presets leave `[v8.range]` and
+/// `[v8.pressure]` out, so `--set` would refuse their keys; reading the
+/// configuration still refuses an unknown name, a missing value and a table
+/// that the model does not have.
+fn added_rule<'a>(
+    table: &'a mut toml::Table,
+    key: &'a str,
+) -> Option<(&'a mut toml::Table, &'a str)> {
+    let (rule, name) = key.strip_prefix("v8.")?.split_once('.')?;
+    if !matches!(rule, "range" | "pressure") {
+        return None;
+    }
+    let rule = table
+        .get_mut("v8")?
+        .as_table_mut()?
+        .entry(rule)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    Some((rule.as_table_mut()?, name))
+}
+
 /// The world `input` describes: a preset with `seed` and `set` applied, or a
 /// checkpoint, which keeps the rules it was founded with.
 ///
@@ -275,7 +296,11 @@ pub fn load_v8(
         let (key, value) = item
             .split_once('=')
             .ok_or_else(|| refuse(format!("`--set {item}` is not `section.key=value`")))?;
-        assign(&mut table, key.trim(), parse_literal(value.trim())?)?;
+        let (key, value) = (key.trim(), parse_literal(value.trim())?);
+        match added_rule(&mut table, key) {
+            Some((rule, name)) => _ = rule.insert(name.to_owned(), value),
+            None => assign(&mut table, key, value)?,
+        }
     }
     if let Some(seed) = seed {
         let seed = i64::try_from(seed).map_err(|_| CoreError::Overflow { quantity: "seed" })?;
@@ -1288,6 +1313,40 @@ mod tests {
                 "{now} was {then}"
             );
         }
+    }
+
+    #[test]
+    fn set_switches_on_a_rule_the_preset_leaves_out() {
+        let open = |set: &[&str]| {
+            let set: Vec<String> = set.iter().map(|&item| item.to_owned()).collect();
+            load_v8(&preset("anatomy-lamps-v8.toml"), None, &set)
+        };
+        let range = [
+            "model=\"field-ecology-v8-range\"",
+            "v8.range.maximum_range=24.0",
+            "v8.range.far_strength=0.3",
+            "v8.range.range_cost=2.5e-6",
+        ];
+        let (config, _) = open(&range).expect("the far sense");
+        let far = config.config().v8.as_ref().and_then(|v8| v8.range.as_ref());
+        assert_eq!(
+            far.expect("[v8.range]").maximum_range.to_bits(),
+            24.0_f64.to_bits()
+        );
+        open(&[
+            "model=\"field-ecology-v8-pressure\"",
+            "v8.pressure.rest_density=20.0",
+            "v8.pressure.pressure_strength=4.0",
+        ])
+        .expect("pressure in crowds");
+
+        // A missing value, a misspelt name, another model's table, a key that is
+        // no value and an unknown table are all refused.
+        assert!(open(&range[..3]).is_err());
+        assert!(open(&[&range[..], &["v8.range.far_strenght=0.3"]].concat()).is_err());
+        assert!(open(&range[1..]).is_err());
+        assert!(open(&[&range[..], &["v8.range.range_cost.x=1.0"]].concat()).is_err());
+        assert!(open(&["v8.ranges.maximum_range=24.0"]).is_err());
     }
 
     #[test]

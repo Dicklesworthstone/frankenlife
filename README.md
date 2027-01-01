@@ -865,9 +865,9 @@ range_cost = 2.5e-6                # upkeep per cell of range and tick
 
 `[v8.pressure]` takes `rest_density` and `pressure_strength`, 20 and 4 in the test above.
 
-Fourteen later attempts failed as well. Any new code they needed is not in the program. All but the second and the last were
-compared on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for travelling lamps and slower life, with
-`joined-lamps-v8`:
+Fifteen later attempts failed as well. Any new code they needed is not in the program. All but the second and the second
+search were compared on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` or, for travelling lamps, slower
+life and the found world, with `joined-lamps-v8`:
 
 | Attempt | What it changes | Result |
 |---|---|---|
@@ -885,6 +885,7 @@ compared on the same seeds by two blind Claude judges, with `anatomy-lamps-v8` o
 | Travelling lamps | the lamps of `joined-lamps-v8` drift five times faster, so that each follows a path about five times its own radius in 8,000 ticks | better on 6 of 10 seeds for one judge and 4 of 10 for the other, 8 needed with each; all worlds are healthy. By eye some bodies grow longer, but no closer to thin walls with clean black between them |
 | Slower life | in `joined-lamps-v8` everything about living (light, eating, upkeep, ageing, fading, newcomers, lamp drift) six times slower, moving and spreading as before, tick 48,000 instead of 8,000 | better on 3 of 5 seeds for one judge and 2 of 5 for the other, 8 of 10 needed with each, so it was stopped there. Both judges see the same trade: larger bodies with layers and clear borders, but broad evenly speckled areas instead of fine bright strands |
 | A second search | all 45 settings moved on from `joined-lamps-v8`, steered by the marks one blind judge gave to 16 whole worlds a round, two models taking turns, tick 6,000 | stopped after 6 rounds and 96 worlds: over the last three the search's settings averaged 5.2 of 10, the unchanged start 6.6 and random moves 4.9 (one world of the search's settings and one of the start a round) |
+| One found world | the 46 settings of the best-marked world of that search's third round, on ten new seeds | better on 7 of 10 seeds for one judge and 8 of 10 for the other, 8 needed with each, so it failed by one pair. Judges liked crisper strands and real black gaps, but its worlds also fill less of the picture on all ten seeds, and these judges lean to darker pictures (see below) |
 
 Drawing the organisms larger did not help either. With discs of radius 0.7 instead of 0.42 grid cells (`cell_radius`, display
 only), the same ten worlds of `joined-lamps-v8` were preferred on 0 of 10 seeds by both judges, and in 4 and 9 of 20
